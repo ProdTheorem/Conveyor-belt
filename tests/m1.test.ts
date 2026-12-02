@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { createState, advance, SimState } from '../src/sim/sim';
 import { buyMiner } from '../src/sim/shop';
 import { formatNumber } from '../src/sim/format';
@@ -12,7 +13,7 @@ function run(s: SimState, seconds: number): void {
 
 describe('M1 flow', () => {
   it('1 miner sells 1.0 ±0.05 items/s over 60 s after a 15 s warm-up', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     run(s, 15);
     const before = s.itemsSold;
     run(s, 60);
@@ -22,7 +23,7 @@ describe('M1 flow', () => {
   });
 
   it('miners 2–6 go to slots 3, 6, 9, 12, 15; a 7th purchase is refused', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     s.coins = 1e9;
     for (let i = 0; i < 5; i++) expect(buyMiner(s)).toBe(true);
     expect(s.miners.map((m) => m.slot)).toEqual([0, 3, 6, 9, 12, 15]);
@@ -33,7 +34,7 @@ describe('M1 flow', () => {
   });
 
   it('miner purchase is refused without enough coins', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     s.coins = 19;
     expect(buyMiner(s)).toBe(false);
     s.coins = 20;
@@ -43,7 +44,7 @@ describe('M1 flow', () => {
 
   it('at 10x game speed, 60 s gives 10x the coins of 1x (±2%)', () => {
     const earned = (speed: number) => {
-      const s = createState(defaultSettings());
+      const s = createState(openSettings());
       run(s, 15); // warm-up at 1x so the belt is flowing in both runs
       s.gameSpeed = speed;
       const before = s.coins;

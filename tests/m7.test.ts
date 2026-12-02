@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import {
   createState, tick, placePad, placeCompactor, canPlacePad, canPlaceCompactor, setCompactorTier, cycleCompactorTier,
   removeCompactor, spawnItem, compactorTiers, pop, SimState,
@@ -24,7 +25,7 @@ function coinsPerSec(s: SimState, warm = 60, secs = 600): number {
 
 /** No miners, gold unlocked, one Compactor bought (iron) and placed on `slot`. */
 function bench(slot = 10): SimState {
-  const s = createState(defaultSettings(), 7);
+  const s = createState(openSettings(), 7);
   s.miners = [];
   s.coins = 1e9;
   buy(s, 'tierUnlock');
@@ -38,7 +39,7 @@ function bench(slot = 10): SimState {
  * 2 pads near the Vault, gold unlocked. Optionally a Compactor set to iron on slot 10.
  */
 export function saturated(withCompactor: boolean): SimState {
-  const s = createState(defaultSettings(), 7);
+  const s = createState(openSettings(), 7);
   s.coins = 1e12;
   buy(s, 'miners', 'max');
   buy(s, 'tierUnlock');
@@ -126,7 +127,7 @@ describe('M7 Compactor + goal', () => {
   });
 
   it('tiers: only ones whose output is unlocked; changing tier restarts the count', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.coins = 1e9;
     buy(s, 'compactors');
     expect(compactorTiers(s)).toEqual([]); // copper cap: gold not unlocked
@@ -141,7 +142,7 @@ describe('M7 Compactor + goal', () => {
   });
 
   it('a Compactor whose output is locked stays idle', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.coins = 1e9;
     buy(s, 'compactors');
     placeCompactor(s, 0, 5);
@@ -152,7 +153,7 @@ describe('M7 Compactor + goal', () => {
   });
 
   it('shop: 20,000 × 3^n, max 2', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     expect(costAt(s, 'compactors', 0)).toBe(20000);
     expect(costAt(s, 'compactors', 1)).toBe(60000);
     expect(maxLevel(s, 'compactors')).toBe(2);
@@ -162,7 +163,7 @@ describe('M7 Compactor + goal', () => {
   });
 
   it('the Compactor card is offered only once you own a Compactor, and needs 5', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     expect(cardMaxed(s, 'compactorNeed')).toBe(true);
     s.coins = 1e9;
     buy(s, 'compactors');
@@ -174,7 +175,7 @@ describe('M7 Compactor + goal', () => {
     run(s, 30);
     s.compactors[0].count = 4;
     const a = saveJson(s, defaultPrefs(s.settings), 0);
-    const { state } = loadGame(defaultSettings(), a, 1000);
+    const { state } = loadGame(openSettings(), a, 1000);
     expect(state.compactors).toEqual(s.compactors);
     expect(saveJson(state, defaultPrefs(s.settings), 0)).toBe(a);
   });

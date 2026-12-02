@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import settingsFile from '../settings.json';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import {
   createState, tick, placePad, beltSpeed, padHoldTicks, spawnItem, diamondsPerSecond, SimState,
 } from '../src/sim/sim';
@@ -24,7 +25,7 @@ function shape(v: unknown): unknown {
 
 describe('M4 test panel', () => {
   it('a slider change takes effect on the next tick', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     run(s, 5);
     // Belt speed: the next tick advances game time by 1 / new speed.
     setSetting(s.settings, 'beltSpeed', 4);
@@ -50,7 +51,7 @@ describe('M4 test panel', () => {
   });
 
   it('there is a slider for every settings key, and slider values stay in range', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const paths = settingPaths(st);
     expect(paths).toContain('beltSpeed');
     expect(paths).toContain('cost.miner.base');
@@ -72,7 +73,7 @@ describe('M4 test panel', () => {
   });
 
   it('the exported JSON keys match settings.json', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     for (const p of settingPaths(st)) setSetting(st, p, getSetting(st, p) * 2 + 1);
     const exported = JSON.parse(exportSettings(st));
     const file = settingsFile;
@@ -82,7 +83,7 @@ describe('M4 test panel', () => {
   });
 
   it('load a snapshot, then save it: the JSON is identical', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     s.coins = 1e9;
     buy(s, 'miners', 'max');
     buy(s, 'pads', 'max');
@@ -102,7 +103,7 @@ describe('M4 test panel', () => {
   });
 
   it('spawn tier X at slot Y, and diamonds/s counts diamonds sold', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     expect(spawnItem(s, 4, 23)).toBe(true);
     expect(spawnItem(s, 5, 3)).toBe(false);
     expect(spawnItem(s, 0, 24)).toBe(false);

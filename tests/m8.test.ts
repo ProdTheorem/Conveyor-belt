@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { createState, tick, placePad, beltCap, beltSpeed, minerTier, SimState } from '../src/sim/sim';
 import { buy, maxLevel } from '../src/sim/shop';
 import { smeltDown, smeltThreshold, canSmelt, smeltPreview } from '../src/sim/smelt';
@@ -12,7 +13,7 @@ function run(s: SimState, seconds: number): void {
 
 /** A built-up run: every upgrade bought, a pad placed, cards picked, diamonds sold. */
 function builtUp(): SimState {
-  const s = createState(defaultSettings(), 11);
+  const s = createState(openSettings(), 11);
   s.coins = 1e12;
   for (const id of ['miners', 'minerSpeed', 'beltSpeed', 'tierUnlock', 'pads', 'padHold', 'compactors'] as const) {
     buy(s, id, 'max');
@@ -42,7 +43,7 @@ describe('M8: Smelt Down', () => {
     expect(s.lifetimeCoins).toBe(0);
     expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 });
     expect(s.miners.length).toBe(1);
-    expect(s.pads).toEqual([{ slot: null, timer: 0 }]);
+    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null }]);
     expect(s.compactors).toEqual([]);
     expect(s.cardsPicked).toEqual([]);
     expect(s.milestonesReached).toBe(0);
@@ -67,7 +68,7 @@ describe('M8: Smelt Down', () => {
   });
 
   it('thresholds are the listed ones, then the last × growth^n; refused below; Depth caps at 3; belt cap at most 40', () => {
-    const s = createState(defaultSettings(), 3);
+    const s = createState(openSettings(), 3);
     const st = s.settings;
     const seen: number[] = [];
     for (let k = 0; k < 5; k++) {
@@ -95,7 +96,7 @@ describe('M8: Smelt Down', () => {
   });
 
   it('Vault pays (1 + 0.25 × Cores)', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.miners = [];
     s.slots[23] = 0;
     tick(s);
@@ -108,7 +109,7 @@ describe('M8: Smelt Down', () => {
 
   it('(T) at Depth 2, miners drop gold (Depth 1: copper)', () => {
     for (const [depth, tier] of [[0, 0], [1, 1], [2, 2]]) {
-      const s = createState(defaultSettings(), 5);
+      const s = createState(openSettings(), 5);
       s.depth = depth;
       expect(minerTier(s)).toBe(tier);
       run(s, 3);
@@ -117,7 +118,7 @@ describe('M8: Smelt Down', () => {
       expect(items.every((x) => x === tier)).toBe(true);
     }
     // Reached through play: two Smelt Downs.
-    const s = createState(defaultSettings(), 9);
+    const s = createState(openSettings(), 9);
     s.diamondsSoldRun = 1000;
     smeltDown(s);
     s.diamondsSoldRun = 20000;
@@ -136,7 +137,7 @@ describe('M8: Smelt Down', () => {
   });
 
   it('a v3 save migrates to v4 with smelts = 0', () => {
-    const s = createState(defaultSettings(), 2);
+    const s = createState(openSettings(), 2);
     const d = JSON.parse(saveJson(s, defaultPrefs(s.settings), 0));
     delete d.smelts;
     d.version = 3;

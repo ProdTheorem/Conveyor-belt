@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import {
   createState, tick, placePad, placeCompactor, beltCap, minerRate, minerRateRaw, minerRateCap, minerTier, minersBlocked,
   itemValue, milestoneAt, padAt, SimState,
@@ -10,6 +11,7 @@ import { smeltDown, restoreBlueprint, blueprintMissing } from '../src/sim/smelt'
 import { goOffline, collectOffline } from '../src/sim/offline';
 import { saveJson, loadGame, defaultPrefs, migrate, SAVE_VERSION } from '../src/sim/save';
 import { runBot, BotResult } from '../src/sim/bot';
+import { pickVein } from '../src/sim/veins';
 
 const DAY = 86400;
 
@@ -23,6 +25,7 @@ function smeltTimes(s: SimState, n: number): void {
   for (let k = 0; k < n; k++) {
     s.diamondsSoldRun = 1e12;
     expect(smeltDown(s)).toBe(true);
+    pickVein(s, 'wide'); // M13: an open belt, as these tests were written for
   }
 }
 
@@ -30,7 +33,7 @@ describe('M10: bot sim (1M diamonds, 70% offline)', () => {
   let r: BotResult;
   beforeAll(() => {
     r = runBot(defaultSettings(), { seed: 1, offlineShare: 0.7 });
-    console.log(r.log.filter((l) => l.includes('Smelt')).join('\n'));
+    console.log(r.log.join('\n'));
     console.log(r.events.map((e) => `${(e.t / DAY).toFixed(2)}d ${e.kind}`).join(' | '));
   }, 180_000);
 
@@ -54,7 +57,7 @@ describe('M10: bot sim (1M diamonds, 70% offline)', () => {
 
 describe('M10: Deep Drill', () => {
   it('costs 1,000 × 1.18^level × (1 + Depth) and has no max', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     for (const depth of [0, 1, 2, 3]) {
       s.depth = depth;
       for (const n of [0, 1, 5, 40]) expect(costAt(s, 'deepDrill', n)).toBeCloseTo(1000 * Math.pow(1.18, n) * (1 + depth), 6);
@@ -68,7 +71,7 @@ describe('M10: Deep Drill', () => {
   });
 
   it('adds +5% miner rate per level', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     const base = minerRateRaw(s);
     s.levels.deepDrill = 7;
     expect(minerRateRaw(s)).toBeCloseTo(base * 1.35, 9);
@@ -81,7 +84,7 @@ describe('M10: Deep Drill', () => {
       for (const miners of [1, 2, 3]) {
         for (const drill of [0, 3, 10]) {
           const make = (lv: number) => {
-            const s = createState(defaultSettings(), 11);
+            const s = createState(openSettings(), 11);
             s.depth = depth;
             s.coins = 1e15;
             buy(s, 'beltSpeed', 'max');
@@ -114,7 +117,7 @@ describe('M10: Deep Drill', () => {
 
 describe('M10: Cores, Depth 3, cards', () => {
   it('each Core adds +1 belt speed cap (max 40) and +10% miner rate', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     const st = s.settings;
     const rate = minerRateRaw(s);
     const cap = beltCap(s);
@@ -127,7 +130,7 @@ describe('M10: Cores, Depth 3, cards', () => {
   });
 
   it('Depth 3 comes with the 3rd Smelt Down; miners drop emerald', () => {
-    const s = createState(defaultSettings(), 4);
+    const s = createState(openSettings(), 4);
     smeltTimes(s, 2);
     expect(s.depth).toBe(2);
     smeltTimes(s, 1);
@@ -143,13 +146,13 @@ describe('M10: Cores, Depth 3, cards', () => {
   });
 
   it('card thresholds grow ×3 after 1M', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     expect([4, 5, 6, 7].map((n) => milestoneAt(s, n))).toEqual([1e6, 3e6, 9e6, 27e6]);
   });
 
   it('"base ore value ×2" doubles the tier miners drop, at every Depth', () => {
     for (const depth of [0, 1, 2, 3]) {
-      const s = createState(defaultSettings(), 1);
+      const s = createState(openSettings(), 1);
       s.depth = depth;
       const ore = minerTier(s);
       const other = ore === 4 ? 3 : ore + 1;
@@ -162,7 +165,7 @@ describe('M10: Cores, Depth 3, cards', () => {
   });
 
   it('Factory Level is kept through Smelt Down; card effects reset', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     applyCard(s, 'vault');
     applyCard(s, 'minerRate');
     expect(factoryLevel(s)).toBe(2);
@@ -175,7 +178,7 @@ describe('M10: Cores, Depth 3, cards', () => {
   });
 
   it('only real diamonds sold count toward 1M (the offline pile counts toward Smelt Down only)', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.miners.length = 0;
     for (let k = 0; k < 60; k++) {
       s.slots[23] = 4;
@@ -196,7 +199,7 @@ describe('M10: Cores, Depth 3, cards', () => {
 describe('M10: Blueprint', () => {
   /** A run with pads on `slots`, smelted with enough coins kept aside to test restoring. */
   function smeltedWith(slots: number[]): SimState {
-    const s = createState(defaultSettings(), 6);
+    const s = createState(openSettings(), 6);
     s.coins = 1e12;
     buy(s, 'pads', 'max');
     slots.forEach((slot, i) => placePad(s, i, slot));
@@ -249,7 +252,7 @@ describe('M10: Blueprint', () => {
 
 describe('M10: pads never jam the belt', () => {
   it('a same-tier pair with a higher tier behind it is let go; a lower tier behind it is held', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const s = createState(st, 1);
     s.miners.length = 0;
     s.tierCap = 4;
@@ -276,7 +279,7 @@ describe('M10: pads never jam the belt', () => {
   });
 
   it('a full Depth 3 belt keeps flowing: no long blocked spells', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.coins = 1e15;
     smeltTimes(s, 6);
     s.coins = 1e15;
@@ -294,7 +297,7 @@ describe('M10: pads never jam the belt', () => {
 
 describe('M10: save v5', () => {
   it('Deep Drill, Factory Level kept and the blueprint survive save and load', () => {
-    const s = createState(defaultSettings(), 8);
+    const s = createState(openSettings(), 8);
     s.coins = 1e9;
     buy(s, 'pads', 'max');
     placePad(s, 0, 22);
@@ -304,7 +307,7 @@ describe('M10: save v5', () => {
     s.coins = 1e7;
     buy(s, 'deepDrill', 1);
     const json = saveJson(s, defaultPrefs(s.settings), 1000);
-    const { state } = loadGame(defaultSettings(), json, 1000);
+    const { state } = loadGame(openSettings(), json, 1000);
     expect(state.levels.deepDrill).toBe(1);
     expect(factoryLevel(state)).toBe(1);
     expect(state.blueprint).toEqual([19, 22]);
@@ -312,7 +315,7 @@ describe('M10: save v5', () => {
   });
 
   it('a v4 save migrates to v5', () => {
-    const s = createState(defaultSettings(), 2);
+    const s = createState(openSettings(), 2);
     const d = JSON.parse(saveJson(s, defaultPrefs(s.settings), 0));
     d.version = 4;
     delete d.levels.deepDrill;

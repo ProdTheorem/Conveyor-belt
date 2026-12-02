@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { createState, tick, placePad, beltSpeed, minerRate, padHoldTicks, minersBlocked, SimState } from '../src/sim/sim';
 import { buy, quote, costAt, level, maxLevel, isMaxed, UPGRADES, UpgradeId } from '../src/sim/shop';
 
@@ -20,7 +21,7 @@ function run(s: SimState, seconds: number): void {
 
 /** 6 miners, every pad owned, all tiers unlocked, 4 pads spaced every other slot near the Vault. */
 function scenario(rate: number, speed: number, hold: number): SimState {
-  const st = defaultSettings();
+  const st = openSettings();
   st.minerRate = rate;
   st.beltSpeed = speed;
   st.beltSpeedCap = Math.max(st.beltSpeedCap, speed); // the scenario's speed, not the start cap
@@ -47,14 +48,14 @@ function measure(s: SimState): { coins: number; diamonds: number } {
 
 describe('M3 shop', () => {
   it('cost of level n = base × growth^n for every upgrade', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     for (const { id, key } of GROWTH) {
       const c = s.settings.cost[key];
       for (let n = 0; n < 20; n++) expect(costAt(s, id, n)).toBeCloseTo(c.base * Math.pow(c.growth, n), 9);
     }
     // Buying really charges that price, level by level.
     for (const { id, key } of GROWTH) {
-      const t = createState(defaultSettings());
+      const t = createState(openSettings());
       const c = t.settings.cost[key];
       for (let n = 0; n < Math.min(5, maxLevel(t, id)); n++) {
         const price = c.base * Math.pow(c.growth, n);
@@ -69,7 +70,7 @@ describe('M3 shop', () => {
   });
 
   it('upgrades change the sim: miner rate ×1.15, belt ×1.2 up to its cap, pad hold +8 up to its max', () => {
-    const s = createState(defaultSettings());
+    const s = createState(openSettings());
     s.coins = 1e15;
     buy(s, 'beltSpeed', 1);
     expect(beltSpeed(s)).toBeCloseTo(2.4, 9);
@@ -89,7 +90,7 @@ describe('M3 shop', () => {
     let seed = 12345;
     const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
     for (let trial = 0; trial < 500; trial++) {
-      const s = createState(defaultSettings());
+      const s = createState(openSettings());
       const u = UPGRADES[trial % UPGRADES.length].id;
       s.coins = Math.floor(rnd() ** 3 * 2e5);
       const coins = s.coins;
@@ -103,7 +104,7 @@ describe('M3 shop', () => {
       // Could not afford one more level.
       if (!isMaxed(s, u)) expect(costAt(s, u, lv + got)).toBeGreaterThan(s.coins);
 
-      const t = createState(defaultSettings());
+      const t = createState(openSettings());
       t.coins = coins;
       const q = quote(t, u, 'bulk');
       const bought = buy(t, u, 'bulk');
@@ -129,10 +130,10 @@ describe('M3 shop', () => {
   });
 
   it('miners blocked %: 0 on an idle belt, high when miners outrun the belt (supply cap off)', () => {
-    const idle = createState(defaultSettings());
+    const idle = createState(openSettings());
     run(idle, 20);
     expect(minersBlocked(idle)).toBe(0);
-    const st = defaultSettings();
+    const st = openSettings();
     st.minerRate = 10;
     st.minerSupplyCap = 99;
     const busy = createState(st);
@@ -143,7 +144,7 @@ describe('M3 shop', () => {
   });
 
   it('supply cap: miners together drop at most minerSupplyCap × belt speed; belt speed reopens miner speed', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const s = createState(st);
     s.coins = 1e15;
     for (let k = 0; k < 3; k++) buy(s, 'beltSpeed', 1); // 3.46 slots/s, below the cap; 1 miner may drop 1.73/s

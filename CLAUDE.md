@@ -148,6 +148,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - No splitter for now. The Compactor replaces the combining machine.
 - The first pad is free.
 - M10 (Dec 2): see SPEC_PHASE2.md. Each Core adds +1 belt cap and +10% miner rate; only belt-sold diamonds count toward 1M; only the Factory Level count survives Smelt Down; the pad jam fix above; balance numbers retuned with the bot.
+- M13 (Dec 2): rocks never spawn on the 6 miner slots (miners never move); every run has rocks, the first included (older tests switch them off with `rocks.count` 0); Strange = 5 rocks + 2 seeded free cards that count toward Factory Level. Rocks block all machines. The bot picks its pad layout by a short benchmark sim.
 - Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8, tuned to 0.5 in M10) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow
