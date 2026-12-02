@@ -32,7 +32,7 @@ describe('M12: The look', () => {
     expect(PALETTE).toEqual({
       background: '#120F1A', rings: '#1F1A2E', belt: '#2A2F3D', rails: '#3B4456', accent: '#9D7CFF',
       text: '#EEF0F5', dim: '#8E93A6', warning: '#FF5C6C',
-      tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF'],
+      tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF', '#FF6FD8', '#FFF6D6'],
     });
   });
 
@@ -69,10 +69,10 @@ describe('M12: The look', () => {
 
   it('a distinct silhouette per tier; glow, size and sparks grow by tier', () => {
     const st = openSettings();
-    expect(new Set(TIER_SHAPES.map((p) => JSON.stringify(p))).size).toBe(5);
-    expect(st.look.glowPx).toEqual([0, 2, 4, 6, 10]);
-    expect(st.look.tierSizePx).toEqual([14, 15, 16, 18, 20]);
-    expect(st.juice.sparks).toEqual([4, 8, 14, 20, 30]);
+    expect(new Set(TIER_SHAPES.map((p) => JSON.stringify(p))).size).toBe(7);
+    expect(st.look.glowPx).toEqual([0, 2, 4, 6, 10, 12, 14]);
+    expect(st.look.tierSizePx).toEqual([14, 15, 16, 18, 20, 22, 24]);
+    expect(st.juice.sparks).toEqual([4, 8, 14, 20, 30, 40, 50]);
   });
 
   it('tier mastery: merges are counted per tier, outlines at 1K, 10K, 100K', () => {
@@ -82,7 +82,7 @@ describe('M12: The look', () => {
     s.slots[21] = 0; s.slots[22] = 0; s.slots[23] = 0;
     s.slots[10] = 1; s.slots[11] = 1; s.slots[12] = 1;
     expect(pop(s)).toBe(2);
-    expect(s.tierMerges).toEqual([1, 1, 0, 0, 0]);
+    expect(s.tierMerges).toEqual([1, 1, 0, 0, 0, 0, 0]);
     for (const [n, lv] of [[999, 0], [1000, 1], [9999, 1], [10000, 2], [100000, 3], [5e6, 3]]) {
       s.tierMerges[2] = n;
       expect(masteryLevel(s, 2 as Tier)).toBe(lv);
@@ -97,7 +97,7 @@ describe('M12: The look', () => {
     expect(s.tierMerges).toEqual([1500, 20, 3, 0, 0]);
     const json = saveJson(s, defaultPrefs(s.settings), 1000);
     const { state } = loadGame(s.settings, json, 1000);
-    expect(state.tierMerges).toEqual([1500, 20, 3, 0, 0]);
+    expect(state.tierMerges).toEqual([1500, 20, 3, 0, 0, 0, 0]);
     const old = JSON.parse(json);
     delete old.tierMerges;
     old.version = 6;

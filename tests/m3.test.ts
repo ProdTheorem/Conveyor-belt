@@ -82,7 +82,7 @@ describe('M3 shop', () => {
     buy(s, 'padHold', 'max');
     expect(padHoldTicks(s)).toBe(s.settings.padHoldMax);
     buy(s, 'tierUnlock', 'max');
-    expect(s.tierCap).toBe(4);
+    expect(s.tierCap).toBe(s.settings.tierValues.length - 1);
     expect(buy(s, 'tierUnlock', 1)).toBe(0);
   });
 

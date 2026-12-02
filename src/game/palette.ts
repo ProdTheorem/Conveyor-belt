@@ -11,8 +11,8 @@ export const PALETTE = {
   text: '#EEF0F5',
   dim: '#8E93A6',
   warning: '#FF5C6C',
-  /** Iron, copper, gold, emerald, diamond. */
-  tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF'],
+  /** Iron, copper, gold, emerald, diamond, Prism, Starstone (M14). */
+  tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF', '#FF6FD8', '#FFF6D6'],
 } as const;
 
 type Name = Exclude<keyof typeof PALETTE, 'tiers'>;

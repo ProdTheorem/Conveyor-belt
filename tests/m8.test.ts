@@ -32,7 +32,7 @@ describe('M8: Smelt Down', () => {
   it('(T) coins and upgrades reset; diamonds sold, Depth, Cores and belt cap are kept', () => {
     const s = builtUp();
     const st = s.settings;
-    expect(s.tierCap).toBe(4);
+    expect(s.tierCap).toBe(st.tierValues.length - 1);
     expect(beltCap(s)).toBe(st.beltSpeedCap);
     expect(smeltDown(s)).toBe(true);
     // M10: +beltCapStep per Smelt Down and +coreBeltCap per Core.
@@ -43,7 +43,7 @@ describe('M8: Smelt Down', () => {
     expect(s.lifetimeCoins).toBe(0);
     expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 });
     expect(s.miners.length).toBe(1);
-    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null }]);
+    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null, charge: 0, boosts: 0 }]);
     expect(s.compactors).toEqual([]);
     expect(s.cardsPicked).toEqual([]);
     expect(s.milestonesReached).toBe(0);

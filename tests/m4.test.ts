@@ -105,7 +105,7 @@ describe('M4 test panel', () => {
   it('spawn tier X at slot Y, and diamonds/s counts diamonds sold', () => {
     const s = createState(openSettings());
     expect(spawnItem(s, 4, 23)).toBe(true);
-    expect(spawnItem(s, 5, 3)).toBe(false);
+    expect(spawnItem(s, 7, 3)).toBe(false);
     expect(spawnItem(s, 0, 24)).toBe(false);
     s.miners.length = 0;
     for (let k = 0; k < 10; k++) {

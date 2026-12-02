@@ -1,10 +1,13 @@
 // Pure simulation. Never import Phaser here.
 import type { Settings } from './settings';
 
-/** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond. */
+/** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond, 5 Prism, 6 Starstone. */
 export type Tier = number;
 
-export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
+export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond', 'Prism', 'Starstone'];
+
+/** Items a pop merges into one (the core rule: 3 identical items). */
+export const MERGE_SIZE = 3;
 
 /** The 10 cards (CLAUDE.md §3). Their numbers live in settings.cards. */
 export const CARD_IDS = [
@@ -26,6 +29,17 @@ export interface Pad {
   timer: number;
   /** Tier filter (M13): null holds any tier, otherwise only items of this tier. */
   filter: Tier | null;
+  /** Prism Charge (M14b): ticks charged so far while holding a diamond or better, toward prismCharge.chargeTicks. */
+  charge: number;
+  /** Prism Charge boosts left: each item moving onto the pad uses one and pays a bonus. */
+  boosts: number;
+}
+
+/** A charged pad paid a bonus this tick, for drawing only. */
+export interface ChargeEvent {
+  slot: number;
+  tier: Tier;
+  coins: number;
 }
 
 /**
@@ -103,6 +117,10 @@ export interface SimState {
   popEvents: PopEvent[];
   /** Diamond Moments since the game last drained them. Not saved. */
   diamondMoments: DiamondMoment[];
+  /** Prism Charge bonuses since the game last drained them (capped at maxPopEvents). Not saved. */
+  chargeEvents: ChargeEvent[];
+  /** Tiers sold to the Vault since the game last drained them (capped at maxPopEvents). Not saved. */
+  saleEvents: Tier[];
   /** A diamond has been sold on the belt since the game was opened. Not saved: each session starts false. */
   sessionDiamond: boolean;
   coins: number;
@@ -181,6 +199,8 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     tierCap: settings.tierCapStart,
     popEvents: [],
     diamondMoments: [],
+    chargeEvents: [],
+    saleEvents: [],
     sessionDiamond: false,
     coins: 0,
     lifetimeCoins: 0,
@@ -226,7 +246,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
 }
 
 export function newPad(): Pad {
-  return { slot: null, timer: 0, filter: null };
+  return { slot: null, timer: 0, filter: null, charge: 0, boosts: 0 };
 }
 
 /** The first run's rock seed: a hash of the game seed, so rocks never shift the card offers. */
@@ -404,23 +424,37 @@ function earn(s: SimState, amount: number): void {
 function sell(s: SimState, tier: Tier): void {
   earn(s, itemValue(s, tier));
   s.itemsSold++;
-  if (tier === s.settings.tierValues.length - 1) {
-    s.diamondsSold++;
-    s.diamondsSoldRun++;
-    s.diamondBucket++;
-    checkDiamondMoment(s);
+  if (s.saleEvents.length < s.settings.maxPopEvents) s.saleEvents.push(tier);
+  const n = diamondWorth(s, tier);
+  if (n > 0) {
+    const before = s.diamondsSold;
+    s.diamondsSold += n;
+    s.diamondsSoldRun += n;
+    s.diamondBucket += n;
+    checkDiamondMoment(s, before);
   }
 }
 
 /**
+ * Real diamonds an item holds (M14): 1 per diamond, 3 per Prism (3 diamonds merged), 9 per Starstone;
+ * 0 below diamond. Selling it adds this to the goal counter.
+ */
+export function diamondWorth(s: SimState, tier: Tier): number {
+  const d = s.settings.diamondTier;
+  return tier >= d ? Math.pow(MERGE_SIZE, tier - d) : 0;
+}
+
+/**
  * Diamond Moment (M11): fires on the session's first diamond and when diamonds sold reaches each threshold.
- * Diamonds sold only ever rises by 1 per sale, so each threshold is hit exactly once (never twice).
+ * Diamonds sold only ever rises, so each threshold is crossed exactly once (never twice). A Prism or Starstone
+ * adds 3 or 9 at once, so a threshold counts as reached when the sale crosses it (before < threshold ≤ after).
  * Both on the same sale fire one moment.
  */
-function checkDiamondMoment(s: SimState): void {
+function checkDiamondMoment(s: SimState, before: number): void {
   const first = !s.sessionDiamond;
   s.sessionDiamond = true;
-  const threshold = s.settings.diamondMoment.thresholds.includes(s.diamondsSold) ? s.diamondsSold : null;
+  const crossed = s.settings.diamondMoment.thresholds.filter((t) => before < t && t <= s.diamondsSold);
+  const threshold = crossed.length > 0 ? crossed[crossed.length - 1] : null;
   if (!first && threshold === null) return;
   s.diamondMoments.push({ diamondsSold: s.diamondsSold, threshold, first });
 }
@@ -490,6 +524,38 @@ function itemEntered(s: SimState, slot: number): void {
   if (pad) pad.timer = padHoldTicks(s);
 }
 
+/**
+ * Prism Charge (M14b): an item that moves onto a charged pad uses one boost and pays prismCharge.bonus × its
+ * value on the spot.
+ */
+function boostPass(s: SimState, slot: number): void {
+  const t = s.slots[slot];
+  if (t === null) return;
+  const pad = padAt(s, slot);
+  if (!pad || pad.boosts <= 0) return;
+  pad.boosts--;
+  const coins = s.settings.prismCharge.bonus * itemValue(s, t);
+  earn(s, coins);
+  if (s.chargeEvents.length < s.settings.maxPopEvents) s.chargeEvents.push({ slot, tier: t, coins });
+}
+
+/**
+ * Prism Charge (M14b): a pad with no boosts left that holds a diamond or better (its hold still running)
+ * charges 1 per tick; after prismCharge.chargeTicks it gets prismCharge.boosts boosts.
+ */
+function chargePads(s: SimState): void {
+  const pc = s.settings.prismCharge;
+  for (const p of s.pads) {
+    if (p.slot === null || p.boosts > 0) continue;
+    const t = s.slots[p.slot];
+    if (t === null || t < s.settings.diamondTier || !padHolds(s, p, p.slot)) continue;
+    if (++p.charge >= pc.chargeTicks) {
+      p.charge = 0;
+      p.boosts = pc.boosts;
+    }
+  }
+}
+
 /** Each placed Compactor with a full count emits into its slot if the slot is empty. */
 function emitCompactors(s: SimState): void {
   const need = compactorNeed(s);
@@ -530,6 +596,10 @@ export function pop(s: SimState): number {
         s.moved[i - 1] = false;
         s.moved[i - 2] = false;
         itemEntered(s, i);
+        if (out > s.settings.diamondTier) {
+          const pad = padAt(s, i);
+          if (pad) { pad.boosts = s.settings.prismCharge.boosts; pad.charge = 0; }
+        }
         s.tierMerges[t]++;
         if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: out });
         total++;
@@ -562,6 +632,7 @@ export function tick(s: SimState): void {
     slots[i] = null;
     s.moved[i + 1] = true;
     itemEntered(s, i + 1);
+    boostPass(s, i + 1);
   }
 
   // 2. Drop: Compactors emit first, then miners. Progress grows by minerRate / beltSpeed per tick, capped at 1.
@@ -586,7 +657,8 @@ export function tick(s: SimState): void {
   // 3. Pop.
   pop(s);
 
-  // 4. Timers.
+  // 4. Timers. Prism Charge first: a pad holding a diamond or better (still waiting) charges.
+  chargePads(s);
   for (const p of s.pads) if (p.slot !== null && p.timer > 0) p.timer--;
 
   s.ticks++;
@@ -689,6 +761,8 @@ export function removePad(s: SimState, index: number): void {
   if (!pad) return;
   pad.slot = null;
   pad.timer = 0;
+  pad.charge = 0;
+  pad.boosts = 0;
 }
 
 export function canPlaceCompactor(s: SimState, index: number, slot: number): boolean {

@@ -13,6 +13,7 @@ import { formatNumber, goalText, withCommas } from '../sim/format';
 import { LAYOUT, slotTop } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
 import { DIAMOND_FACETS, depthZoom, geodeRings, shapeAt } from './geode';
+import { Juice } from './juice';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
@@ -77,6 +78,8 @@ export class MainScene extends Phaser.Scene {
   private goalTextObj!: Phaser.GameObjects.Text;
   private compTitle!: Phaser.GameObjects.Text;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
+  /** M14b: shaped sparks, chain rings, coin fountain, Prism Charge and rail shimmer. */
+  private juice!: Juice;
   /** Real-time ms when each slot last received a merge (squash-and-pop). */
   private popStart: number[] = [];
   private popChain = 0;
@@ -168,6 +171,7 @@ export class MainScene extends Phaser.Scene {
       emitting: false,
       blendMode: Phaser.BlendModes.ADD,
     }).setDepth(4));
+    this.juice = new Juice(this, (o) => this.world(o), this.sim.settings);
 
     // Pad tray
     const t = LAYOUT.tray;
@@ -873,9 +877,8 @@ export class MainScene extends Phaser.Scene {
       this.lastPopMs = realNow;
       const semis = Math.min(this.popChain * j.semitonesPerMerge, j.maxSemitones);
       this.popStart[ev.slot] = now;
-      this.sparks.particleTint = TIER_COLORS[ev.tier];
-      this.sparks.explode(j.sparks[Math.min(ev.tier - 1, j.sparks.length - 1)], LAYOUT.beltX + LAYOUT.beltW / 2,
-        slotTop(ev.slot) + LAYOUT.slotH / 2);
+      this.juice.popBurst(ev.slot, ev.tier);
+      if (this.popChain > 0 && !this.prefs.reduceMotion) this.juice.chainRing(ev.slot, ev.tier, this.popChain, now);
       const hz = j.popBaseHz * Math.pow(2, semis / 12);
       // At high game speed many merges land in one frame: only the last few make a sound.
       const audible = s.popEvents.length - e <= j.maxSoundsPerFrame;
@@ -883,6 +886,11 @@ export class MainScene extends Phaser.Scene {
       if (audible) this.popSound(hz);
     }
     s.popEvents.length = 0;
+    // Prism Charge bonuses and Vault sales (M14b). Reduce motion: no fountain.
+    for (const ev of s.chargeEvents) this.juice.chargeBurst(ev.slot);
+    s.chargeEvents.length = 0;
+    if (!this.prefs.reduceMotion) this.juice.sales(s.saleEvents, now);
+    s.saleEvents.length = 0;
   }
 
   /**
@@ -1005,11 +1013,13 @@ export class MainScene extends Phaser.Scene {
       console.log(`gap: ${formatDuration(gap)} → ${how}`);
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
-    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % 5) as Tier; });
+    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % s.settings.tierValues.length) as Tier; });
     else if (this.stressFill) fillEmpty(s);
     const scale = this.visualScale();
     this.visualNow += deltaMs * scale;
     this.sparks.timeScale = scale;
+    this.juice.settings = s.settings;
+    this.juice.timeScale = scale;
     this.playPops();
     this.playMoments();
     this.drawMoment();
@@ -1017,6 +1027,7 @@ export class MainScene extends Phaser.Scene {
     this.syncCompactors();
     this.updateZoom();
     this.draw();
+    this.juice.draw(s, this.visualNow, this.prefs.reduceMotion);
 
     this.coinsText.setText(`${formatNumber(s.coins)} coins`);
     this.rateText.setText(`${formatNumber(coinsPerSecond(s) * s.gameSpeed)} coins/s`);
