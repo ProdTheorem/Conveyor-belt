@@ -1,0 +1,21 @@
+{
+  "slotCount": 24,
+  "beltSpeed": 2.0,
+  "maxTicksPerFrame": 200,
+  "minerRate": 1.0,
+  "minerCountStart": 1,
+  "minerCountMax": 6,
+  "minerSlots": [0, 3, 6, 9, 12, 15],
+  "tierValues": [1, 4, 16, 64, 256],
+  "vaultMultiplier": 1,
+  "coreBonus": 0.25,
+  "rateWindowSeconds": 10,
+  "cost": {
+    "miner": { "base": 20, "growth": 4 }
+  },
+  "debug": {
+    "gameSpeeds": [1, 10, 100],
+    "addCoins": 1000,
+    "fpsAverageSeconds": 10
+  }
+}
