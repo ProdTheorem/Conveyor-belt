@@ -9,6 +9,8 @@ export const LAYOUT = {
   slotH: 24,
   vault: { x: 560, y: 656, w: 120, h: 60 },
   miner: { x: 520, w: 70 },
+  tray: { x: 660, w: 100 },
+  pad: { w: 52, h: 22 },
   shop: { x: 960, w: 320 },
   testPanel: { x: 0, w: 280 },
 };
