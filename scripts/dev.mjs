@@ -3,7 +3,8 @@ import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
 import electronPath from 'electron';
 
-const server = await createServer();
+// If 5173 is taken (another dev server), use the next free port: Electron is handed whichever URL we get.
+const server = await createServer({ server: { strictPort: false } });
 await server.listen();
 const url = server.resolvedUrls.local[0];
 console.log(`Vite dev server: ${url}`);
