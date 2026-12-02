@@ -105,7 +105,7 @@ describe('M5 save + offline', () => {
     expect(loadGame(defaultSettings(), json, T0 + 60_000).reward).not.toBeNull();
   });
 
-  it('collect adds the coins and diamonds; diamonds use the same formula', () => {
+  it('collect adds the coins and diamonds (toward Smelt Down, not the 1M goal); diamonds use the same formula', () => {
     const s = createState(defaultSettings(), 1);
     s.miners.length = 0;
     for (let k = 0; k < 60; k++) {
@@ -115,8 +115,10 @@ describe('M5 save + offline', () => {
     const r = goOffline(s, HOUR)!;
     expect(r.diamonds).toBe(Math.floor(0.7 * 1 * HOUR));
     const d = s.diamondsSold;
+    const thisRun = s.diamondsSoldRun;
     collectOffline(s);
-    expect(s.diamondsSold - d).toBe(r.diamonds);
+    expect(s.diamondsSoldRun - thisRun).toBe(r.diamonds);
+    expect(s.diamondsSold).toBe(d); // M10: only real diamonds sold count toward 1M
     expect(collectOffline(s)).toBeNull(); // nothing twice
   });
 

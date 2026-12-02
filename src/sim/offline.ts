@@ -15,8 +15,8 @@ function average(h: number[]): number {
 export const offlineCoinRate = (s: SimState) => average(s.offlineCoinHistory);
 export const offlineDiamondRate = (s: SimState) => average(s.offlineDiamondHistory);
 
-/** Factory Level = cards picked. */
-export const factoryLevel = (s: SimState) => s.cardsPicked.length;
+/** Factory Level = cards picked, in this run and every earlier one (kept through Smelt Down). */
+export const factoryLevel = (s: SimState) => s.factoryLevelKept + s.cardsPicked.length;
 
 /** Offline cap in hours: capHours + capHoursPerLevel × Factory Level + the offline cap cards, at most capHoursMax. */
 export function offlineCapHours(s: SimState): number {
@@ -79,13 +79,15 @@ export function resumeAfterGap(s: SimState, gapSeconds: number): 'offline' | 'ti
   return 'ticks';
 }
 
-/** Collect: adds the pile's coins and diamonds. Both count toward milestones (lifetime coins) and the goal. */
+/**
+ * Collect: adds the pile's coins (they count toward milestones) and diamonds. The diamonds count toward the
+ * next Smelt Down, but never toward the 1M goal: only real diamonds sold on the belt count there.
+ */
 export function collectOffline(s: SimState): OfflineReward | null {
   const r = s.pendingOffline;
   if (!r) return null;
   s.coins += r.coins;
   s.lifetimeCoins += r.coins;
-  s.diamondsSold += r.diamonds;
   s.diamondsSoldRun += r.diamonds;
   s.pendingOffline = null;
   checkMilestones(s); // cards earned while away queue behind the welcome-back screen

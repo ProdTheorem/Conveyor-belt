@@ -2,10 +2,10 @@
 import type { SimState } from './sim';
 import {
   TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
-  padHoldTicks, compactorNeed,
+  padHoldTicks, compactorNeed, minerRateBonus,
 } from './sim';
 
-export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold' | 'compactors';
+export type UpgradeId = 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold' | 'compactors';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
 export type BuyMode = 1 | 'bulk' | 'max';
 
@@ -13,6 +13,7 @@ export const TABS: ShopTab[] = ['Miners', 'Belt', 'Machines'];
 export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'miners', tab: 'Miners', name: 'Miners' },
   { id: 'minerSpeed', tab: 'Miners', name: 'Miner speed' },
+  { id: 'deepDrill', tab: 'Miners', name: 'Deep Drill' },
   { id: 'beltSpeed', tab: 'Belt', name: 'Belt speed' },
   { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
   { id: 'pads', tab: 'Machines', name: 'Pads' },
@@ -51,6 +52,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
     case 'pads': return st.padsMax - st.padsStart;
     case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'compactors': return st.compactor.max;
+    case 'deepDrill': return Infinity;
     case 'padHold': return Math.max(0, Math.ceil((st.padHoldMax - st.padHoldTicks) / st.padHoldStep));
     case 'beltSpeed': {
       // First level whose speed reaches the cap, less the levels that belt cards gave.
@@ -62,19 +64,22 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
     case 'minerSpeed': {
       // Capped by supply: levels past the first one that reaches the cap do nothing until the belt is faster.
       let n = 0;
-      while (st.minerRate * Math.pow(st.minerRateGrowth, n) < minerRateCap(s) && n < 1000) n++;
+      const base = st.minerRate * minerRateBonus(s);
+      while (base * Math.pow(st.minerRateGrowth, n) < minerRateCap(s) && n < 1000) n++;
       return Math.max(n, s.levels.minerSpeed);
     }
   }
 }
 
-const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold', compactors: 'compactor' } as const;
+const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', deepDrill: 'deepDrill', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold', compactors: 'compactor' } as const;
 
 /** Price of going from level n to n+1. Growth upgrades cost base × growth^n; tier unlocks use their price list. */
 export function costAt(s: SimState, id: UpgradeId, n: number): number {
   if (id === 'tierUnlock') return s.settings.cost.tierUnlock[n] ?? Infinity;
   const c = s.settings.cost[COST_KEY[id]];
-  return c.base * Math.pow(c.growth, n);
+  // Deep Drill costs more the deeper you are: × (1 + Depth).
+  const depth = id === 'deepDrill' ? 1 + s.depth : 1;
+  return c.base * Math.pow(c.growth, n) * depth;
 }
 
 /** How many levels a buy would get, and their total cost. count 0 means the buy is refused. */
@@ -139,7 +144,7 @@ export function describe(s: SimState, id: UpgradeId): string {
     case 'miners': {
       const supply = minerRate(s) * s.miners.length;
       // Supply full: another miner adds no drops until the belt is faster.
-      if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax} miners, supply full: buy belt speed`;
+      if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax}, supply full: buy belt speed`;
       return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
     case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
@@ -153,6 +158,11 @@ export function describe(s: SimState, id: UpgradeId): string {
       const now = minerRate(s);
       if (maxed) return `${fmt(now)} drops/s (capped: buy belt speed)`;
       return `${fmt(now)} → ${fmt(Math.min(minerRateRaw(s) * st.minerRateGrowth, minerRateCap(s)))} drops/s`;
+    }
+    case 'deepDrill': {
+      const pct = (lv: number) => Math.round(st.deepDrillRate * lv * 100);
+      const capped = minerRateRaw(s) >= minerRateCap(s) - 1e-9 ? ' (capped: belt)' : '';
+      return `Miners +${pct(s.levels.deepDrill)}% → +${pct(s.levels.deepDrill + 1)}%${capped}`;
     }
     case 'beltSpeed': {
       const now = beltSpeed(s);

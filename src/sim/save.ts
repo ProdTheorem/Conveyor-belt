@@ -4,7 +4,7 @@ import type { OfflineReward, SimState, Tier } from './sim';
 import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -20,7 +20,7 @@ export interface SaveData {
   lifetimeCoins: number;
   diamondsSold: number;
   diamondsSoldRun: number;
-  levels: { minerSpeed: number; beltSpeed: number; padHold: number };
+  levels: { minerSpeed: number; beltSpeed: number; padHold: number; deepDrill: number };
   tierCap: Tier;
   slots: (Tier | null)[];
   machines: (
@@ -29,6 +29,8 @@ export interface SaveData {
   )[];
   miners: { slot: number; progress: number }[];
   cardsPicked: string[];
+  factoryLevelKept: number;
+  blueprint: number[] | null;
   rngState: number;
   popRngState: number;
   pendingOverlays: number;
@@ -80,6 +82,8 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     ],
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
+    factoryLevelKept: s.factoryLevelKept,
+    blueprint: s.blueprint ? [...s.blueprint] : null,
     rngState: s.rngState,
     popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
@@ -123,6 +127,9 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   2: (d) => d,
   // v4 (M8 Smelt Down): Smelt Downs done. Before M8 no save could have smelted, so it equals Cores (0).
   3: (d) => ({ ...d, smelts: d.cores ?? 0 }),
+  // v5 (M10 economy): Deep Drill level, Factory Level kept through Smelt Down, the pad blueprint.
+  // A v4 save that already smelted keeps no earlier cards (they weren't counted) and has no blueprint.
+  4: (d) => ({ ...d, levels: { ...d.levels, deepDrill: 0 }, factoryLevelKept: 0, blueprint: null }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -157,6 +164,8 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   }
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
+  s.factoryLevelKept = d.factoryLevelKept;
+  s.blueprint = d.blueprint ? [...d.blueprint] : null;
   s.popRngState = d.popRngState;
   s.pendingOverlays = d.pendingOverlays;
   s.milestonesReached = d.milestonesReached;

@@ -30,14 +30,17 @@ function builtUp(): SimState {
 describe('M8: Smelt Down', () => {
   it('(T) coins and upgrades reset; diamonds sold, Depth, Cores and belt cap are kept', () => {
     const s = builtUp();
+    const st = s.settings;
     expect(s.tierCap).toBe(4);
-    expect(beltCap(s)).toBe(20);
+    expect(beltCap(s)).toBe(st.beltSpeedCap);
     expect(smeltDown(s)).toBe(true);
+    // M10: +beltCapStep per Smelt Down and +coreBeltCap per Core.
+    const cap1 = st.beltSpeedCap + st.smeltDown.beltCapStep + st.coreBeltCap;
 
     // Reset
     expect(s.coins).toBe(0);
     expect(s.lifetimeCoins).toBe(0);
-    expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0 });
+    expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 });
     expect(s.miners.length).toBe(1);
     expect(s.pads).toEqual([{ slot: null, timer: 0 }]);
     expect(s.compactors).toEqual([]);
@@ -50,21 +53,22 @@ describe('M8: Smelt Down', () => {
     expect(s.diamondsSold).toBe(1500);
     expect(s.cores).toBe(1);
     expect(s.depth).toBe(1);
-    expect(beltCap(s)).toBe(25);
+    expect(beltCap(s)).toBe(cap1);
     expect(s.tierCap).toBe(2); // unlocks kept up to Depth 1: copper + gold
 
-    // The belt can now be bought past 20, up to 25.
+    // The belt can now be bought past the old cap, up to the new one.
     s.coins = 1e15;
     buy(s, 'beltSpeed', 'max');
-    expect(beltSpeed(s)).toBe(25);
+    expect(beltSpeed(s)).toBe(cap1);
 
     // Kept through a save and load.
     const { state } = loadGame(s.settings, saveJson(s, defaultPrefs(s.settings), 1000), 1000);
-    expect([state.diamondsSold, state.depth, state.cores, state.smelts, beltCap(state)]).toEqual([1500, 1, 1, 1, 25]);
+    expect([state.diamondsSold, state.depth, state.cores, state.smelts, beltCap(state)]).toEqual([1500, 1, 1, 1, cap1]);
   });
 
-  it('thresholds are 1,000, 20,000, then 100,000 × 2^n; refused below; Depth caps at 2 and belt cap at 30', () => {
+  it('thresholds are the listed ones, then the last × growth^n; refused below; Depth caps at 3; belt cap at most 40', () => {
     const s = createState(defaultSettings(), 3);
+    const st = s.settings;
     const seen: number[] = [];
     for (let k = 0; k < 5; k++) {
       const t = smeltThreshold(s);
@@ -75,10 +79,18 @@ describe('M8: Smelt Down', () => {
       s.diamondsSoldRun = t;
       expect(smeltDown(s)).toBe(true);
     }
-    expect(seen).toEqual([1000, 20000, 100000, 200000, 400000]);
+    const [a, b, c] = st.smeltDown.thresholds;
+    const g = st.smeltDown.growth;
+    expect(seen.slice(0, 3)).toEqual([a, b, c]);
+    expect(seen[3]).toBeCloseTo(c * g, 6);
+    expect(seen[4]).toBeCloseTo(c * g * g, 6);
     expect(s.cores).toBe(5);
-    expect(s.depth).toBe(2);
-    expect(beltCap(s)).toBe(30);
+    expect(s.depth).toBe(3);
+    expect(beltCap(s)).toBe(Math.min(st.beltSpeedCap + 5 * (st.smeltDown.beltCapStep + st.coreBeltCap), 40));
+    // Enough Smelt Downs reach the 40 ceiling and stop there.
+    s.smelts = 100;
+    s.cores = 100;
+    expect(beltCap(s)).toBe(40);
     expect(maxLevel(s, 'beltSpeed')).toBeGreaterThan(0);
   });
 

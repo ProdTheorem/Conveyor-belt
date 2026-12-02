@@ -15,7 +15,7 @@ import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
-import { canSmelt, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
+import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
 
 const PAD_COLOR = 0xb48cff;
 const COMP_COLOR = 0xff7aa8;
@@ -88,6 +88,7 @@ export class MainScene extends Phaser.Scene {
   private smeltBtn!: { box: Phaser.GameObjects.Container; glow: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
   private smeltUi!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
   private smeltOpen = false;
+  private blueprintBtn!: { box: Phaser.GameObjects.Container; text: Phaser.GameObjects.Text };
 
   constructor() {
     super('main');
@@ -451,6 +452,22 @@ export class MainScene extends Phaser.Scene {
     box.add([glow, bg, text]);
     this.smeltBtn = { box, glow, text };
 
+    // Blueprint: "Restore last layout", just above the Smelt Down button, after a Smelt Down.
+    const bh = 46;
+    const bpBox = this.add.container(x0, LAYOUT.height - h - 16 - bh - 10).setVisible(false);
+    const bpBg = this.add.rectangle(0, 0, w, bh, 0x241c3a).setOrigin(0).setStrokeStyle(2, PAD_COLOR)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (!p.leftButtonDown()) return;
+        const placed = restoreBlueprint(this.sim);
+        if (placed.length === 0) return;
+        console.log(`blueprint: restored pads on slots ${placed.join(', ')}`);
+        void this.save();
+      });
+    const bpText = this.add.text(w / 2, bh / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
+    bpBox.add([bpBg, bpText]);
+    this.blueprintBtn = { box: bpBox, text: bpText };
+
     // Confirm dialog
     const dw = 480;
     const dh = 330;
@@ -493,17 +510,27 @@ export class MainScene extends Phaser.Scene {
     this.smeltBtn.glow.clear();
     if (ok) this.smeltBtn.glow.lineStyle(8, 0xff8a3d, 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
     if (!ok) this.smeltOpen = false;
+    const missing = blueprintMissing(s);
+    this.blueprintBtn.box.setVisible(missing.length > 0);
+    if (missing.length > 0) {
+      const free = s.pads.filter((p) => p.slot === null).length;
+      const buyN = Math.max(0, missing.length - free);
+      const cost = buyN > 0 ? quote(s, 'pads', 1).cost : 0;
+      this.blueprintBtn.text.setText(`Restore last layout\n${missing.length} pad${missing.length > 1 ? 's' : ''}` +
+        (buyN > 0 ? `, next pad ${formatNumber(cost)}` : ''));
+      this.blueprintBtn.box.setAlpha(free > 0 || (buyN > 0 && s.coins >= cost && !isMaxed(s, 'pads')) ? 1 : 0.4);
+    }
     this.smeltUi.root.setVisible(this.smeltOpen);
     if (!this.smeltOpen) return false;
     const p = smeltPreview(s);
     const arrow = (a: number, b: number) => (a === b ? `${a} (max)` : `${a} → ${b}`);
     this.smeltUi.body.setText([
       'Resets: coins, upgrades, pads, Compactors, cards.',
-      `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}),`,
-      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}.`,
+      `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}), Factory Lv ${factoryLevel(s)},`,
+      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout.`,
       '',
       'Rewards:',
-      `  Cores      ${arrow(p.cores[0], p.cores[1])}  (Vault +${Math.round(s.settings.coreBonus * 100)}% each)`,
+      `  Cores      ${arrow(p.cores[0], p.cores[1])}  (each: Vault +${Math.round(s.settings.coreBonus * 100)}%, miners +${Math.round(s.settings.coreMinerRate * 100)}%)`,
       `  Belt cap   ${arrow(p.beltCap[0], p.beltCap[1])} slots/s`,
       `  Depth      ${arrow(p.depth[0], p.depth[1])}  (miners drop ${TIER_NAMES[p.minerTier[1]]})`,
     ]);
