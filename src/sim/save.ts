@@ -1,0 +1,164 @@
+// Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
+import type { Settings } from './settings';
+import type { OfflineReward, SimState, Tier } from './sim';
+import { createState } from './sim';
+import { goOffline } from './offline';
+
+export const SAVE_VERSION = 1;
+
+/** Player preferences stored with the save. */
+export interface Prefs {
+  volume: number;
+  muted: boolean;
+}
+
+export interface SaveData {
+  version: number;
+  /** Wall-clock ms when written. */
+  savedAt: number;
+  coins: number;
+  lifetimeCoins: number;
+  diamondsSold: number;
+  diamondsSoldRun: number;
+  levels: { minerSpeed: number; beltSpeed: number; padHold: number };
+  tierCap: Tier;
+  slots: (Tier | null)[];
+  machines: { type: 'pad'; slot: number | null; timer: number }[];
+  miners: { slot: number; progress: number }[];
+  cardsPicked: string[];
+  rngState: number;
+  pendingOverlays: number;
+  pendingOffline: OfflineReward | null;
+  depth: number;
+  cores: number;
+  /** 60 s averages for offline pay, plus the shorter readout windows and clock, so a load plays on exactly. */
+  stats: {
+    itemsSold: number;
+    ticks: number;
+    time: number;
+    acc: number;
+    rateHistory: number[];
+    rateBucket: number;
+    rateBucketTime: number;
+    blockedHistory: [number, number][];
+    blockedBucket: number;
+    minerTickBucket: number;
+    diamondHistory: number[];
+    diamondBucket: number;
+    offlineCoinHistory: number[];
+    offlineDiamondHistory: number[];
+  };
+  volume: number;
+  muted: boolean;
+}
+
+export function defaultPrefs(settings: Settings): Prefs {
+  return { volume: settings.save.volumeStart, muted: false };
+}
+
+export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
+  return {
+    version: SAVE_VERSION,
+    savedAt: now,
+    coins: s.coins,
+    lifetimeCoins: s.lifetimeCoins,
+    diamondsSold: s.diamondsSold,
+    diamondsSoldRun: s.diamondsSoldRun,
+    levels: { ...s.levels },
+    tierCap: s.tierCap,
+    slots: [...s.slots],
+    machines: s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer })),
+    miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
+    cardsPicked: [...s.cardsPicked],
+    rngState: s.rngState,
+    pendingOverlays: s.pendingOverlays,
+    pendingOffline: s.pendingOffline ? { ...s.pendingOffline } : null,
+    depth: s.depth,
+    cores: s.cores,
+    stats: {
+      itemsSold: s.itemsSold,
+      ticks: s.ticks,
+      time: s.time,
+      acc: s.acc,
+      rateHistory: [...s.rateHistory],
+      rateBucket: s.rateBucket,
+      rateBucketTime: s.rateBucketTime,
+      blockedHistory: s.blockedHistory.map(([a, b]) => [a, b] as [number, number]),
+      blockedBucket: s.blockedBucket,
+      minerTickBucket: s.minerTickBucket,
+      diamondHistory: [...s.diamondHistory],
+      diamondBucket: s.diamondBucket,
+      offlineCoinHistory: [...s.offlineCoinHistory],
+      offlineDiamondHistory: [...s.offlineDiamondHistory],
+    },
+    volume: prefs.volume,
+    muted: prefs.muted,
+  };
+}
+
+export function saveJson(s: SimState, prefs: Prefs, now: number): string {
+  return JSON.stringify(toSave(s, prefs, now));
+}
+
+/** Upgrades a save from version n to n+1. Add one entry per new version; never edit old ones. */
+const MIGRATIONS: Record<number, (d: any) => any> = {};
+
+/** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
+export function migrate(raw: any): SaveData {
+  let d = raw;
+  if (typeof d?.version !== 'number' || d.version < 1) throw new Error('not a save file');
+  if (d.version > SAVE_VERSION) throw new Error(`save version ${d.version} is newer than this game`);
+  while (d.version < SAVE_VERSION) {
+    const step = MIGRATIONS[d.version];
+    if (!step) throw new Error(`no migration from version ${d.version}`);
+    d = { ...step(d), version: d.version + 1 };
+  }
+  return d as SaveData;
+}
+
+/** Restores the exact state a save was written from (no offline pay). */
+export function fromSave(settings: Settings, d: SaveData): { state: SimState; prefs: Prefs } {
+  const s = createState(settings, d.rngState);
+  s.coins = d.coins;
+  s.lifetimeCoins = d.lifetimeCoins;
+  s.diamondsSold = d.diamondsSold;
+  s.diamondsSoldRun = d.diamondsSoldRun;
+  s.levels = { ...d.levels };
+  s.tierCap = d.tierCap;
+  s.slots = [...d.slots];
+  s.moved = new Array(s.slots.length).fill(false);
+  s.pads = d.machines.filter((m) => m.type === 'pad').map((m) => ({ slot: m.slot, timer: m.timer }));
+  s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
+  s.cardsPicked = [...d.cardsPicked];
+  s.pendingOverlays = d.pendingOverlays;
+  s.pendingOffline = d.pendingOffline ? { ...d.pendingOffline } : null;
+  s.depth = d.depth;
+  s.cores = d.cores;
+  const st = d.stats;
+  s.itemsSold = st.itemsSold;
+  s.ticks = st.ticks;
+  s.time = st.time;
+  s.acc = st.acc;
+  s.rateHistory = [...st.rateHistory];
+  s.rateBucket = st.rateBucket;
+  s.rateBucketTime = st.rateBucketTime;
+  s.blockedHistory = st.blockedHistory.map(([a, b]) => [a, b]);
+  s.blockedBucket = st.blockedBucket;
+  s.minerTickBucket = st.minerTickBucket;
+  s.diamondHistory = [...st.diamondHistory];
+  s.diamondBucket = st.diamondBucket;
+  s.offlineCoinHistory = [...st.offlineCoinHistory];
+  s.offlineDiamondHistory = [...st.offlineDiamondHistory];
+  return { state: s, prefs: { volume: d.volume, muted: d.muted } };
+}
+
+/**
+ * Load (§6): migrate, apply the offline rule for the time since savedAt, then hand back the state.
+ * A reward goes on the welcome-back pile (state.pendingOffline); null if away under 60 s or the clock went back.
+ */
+export function loadGame(settings: Settings, json: string, now: number) {
+  const data = migrate(JSON.parse(json));
+  const { state, prefs } = fromSave(settings, data);
+  const reward = goOffline(state, (now - data.savedAt) / 1000);
+  return { state, prefs, reward, savedAt: data.savedAt };
+}

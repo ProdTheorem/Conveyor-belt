@@ -21,6 +21,18 @@
   "padsStart": 1,
   "padsMax": 8,
   "maxPopEvents": 64,
+  "offline": {
+    "rate": 0.7,
+    "minAwaySeconds": 60,
+    "averageSeconds": 60,
+    "capHours": 8,
+    "capHoursPerLevel": 1,
+    "capHoursMax": 24
+  },
+  "save": {
+    "autosaveSeconds": 30,
+    "volumeStart": 1
+  },
   "cost": {
     "miner": { "base": 20, "growth": 4 },
     "minerSpeed": { "base": 10, "growth": 1.25 },
@@ -49,7 +61,8 @@
     "fpsAverageSeconds": 10,
     "snapshotSlots": 3,
     "sliderRangeFactor": 4,
-    "sliderSteps": 200
+    "sliderSteps": 200,
+    "timeSkipHours": [1, 8, 72]
   },
   "shop": {
     "bulkAmount": 10
