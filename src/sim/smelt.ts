@@ -1,6 +1,6 @@
 // Smelt Down prestige (CLAUDE.md §3). Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt, isRock, nextRockSeed } from './sim';
+import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt, isRock, nextRockSeed, scheduleNugget } from './sim';
 import { buy, isMaxed } from './shop';
 
 /**
@@ -40,7 +40,8 @@ function keptTierCap(s: SimState, depth: number): number {
 
 /**
  * Smelt Down: resets coins, upgrades, pads, Compactors, cards, card milestones and the belt.
- * Keeps diamonds sold (total), tier unlocks up to the new Depth, Factory Level, the RNG streams and game speed.
+ * Keeps diamonds sold (total), tier unlocks up to the new Depth, Factory Level, the RNG streams, game speed,
+ * and (M15) the Crystal Charms with their open slots.
  * Saves the placed pad slots as the blueprint for "Restore last layout".
  * Grants Cores, +beltCapStep belt cap (up to beltCapMax) and +1 Depth (up to depthMax).
  * Refused (returns false) below the threshold.
@@ -64,6 +65,14 @@ export function smeltDown(s: SimState): boolean {
   fresh.sessionDiamond = s.sessionDiamond; // a Smelt Down is not a new session
   fresh.diamondMoments = s.diamondMoments;
   fresh.factoryLevelKept = s.factoryLevelKept + s.cardsPicked.length;
+  // M15: charms and their open slots are kept; the guide stays where it was; nuggets keep their RNG and the
+  // next one is timed from the new run's clock (a running boost ends).
+  fresh.charms = [...s.charms];
+  fresh.charmSlotsOpen = s.charmSlotsOpen;
+  fresh.guideStep = s.guideStep;
+  fresh.nuggetStats = s.nuggetStats;
+  fresh.nuggetRngState = s.nuggetRngState;
+  scheduleNugget(fresh);
   fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
   // M13: a new run gets a new rock seed; its rocks come with the vein the player picks next.
   fresh.rockSeed = nextRockSeed(s.rockSeed);

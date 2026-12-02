@@ -6,7 +6,7 @@ import {
   removeCompactor, spawnItem, compactorTiers, pop, SimState,
 } from '../src/sim/sim';
 import { buy, costAt, maxLevel } from '../src/sim/shop';
-import { cardMaxed } from '../src/sim/cards';
+import { compactorNeed } from '../src/sim/sim';
 import { saveJson, loadGame, defaultPrefs } from '../src/sim/save';
 import { goalText } from '../src/sim/format';
 
@@ -162,12 +162,12 @@ describe('M7 Compactor + goal', () => {
     expect(s.compactors.length).toBe(2);
   });
 
-  it('the Compactor card is offered only once you own a Compactor, and needs 5', () => {
+  it('the Tight Press charm (M15, was a card) makes a Compactor need 5', () => {
     const s = createState(openSettings(), 1);
-    expect(cardMaxed(s, 'compactorNeed')).toBe(true);
-    s.coins = 1e9;
-    buy(s, 'compactors');
-    expect(cardMaxed(s, 'compactorNeed')).toBe(false);
+    expect(compactorNeed(s)).toBe(6);
+    s.charmSlotsOpen = 1;
+    s.charms[0] = 'tightPress';
+    expect(compactorNeed(s)).toBe(5);
   });
 
   it('save → load keeps placed Compactors, their tier and count', () => {

@@ -1,10 +1,11 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { OfflineReward, SimState, Tier, Vein } from './sim';
-import { createState, checkMilestones, firstRockSeed } from './sim';
+import type { CharmId, OfflineReward, SimState, Tier, Vein } from './sim';
+import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
+import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 9;
+export const SAVE_VERSION = 10;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -38,6 +39,14 @@ export interface SaveData {
   rocks: number[];
   vein: Vein;
   veinPending: boolean;
+  /** M15: charm slots, Geode Nugget timers (game seconds) and the guide step. */
+  charms: (CharmId | null)[];
+  charmSlotsOpen: number;
+  nugget: { landedAt: number; expiresAt: number } | null;
+  nuggetNextAt: number | null;
+  nuggetBoostUntil: number;
+  nuggetRngState: number;
+  guideStep: number;
   rngState: number;
   popRngState: number;
   pendingOverlays: number;
@@ -98,6 +107,13 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     rocks: [...s.rocks],
     vein: s.vein,
     veinPending: s.veinPending,
+    charms: [...s.charms],
+    charmSlotsOpen: s.charmSlotsOpen,
+    nugget: s.nugget ? { ...s.nugget } : null,
+    nuggetNextAt: s.nuggetNextAt,
+    nuggetBoostUntil: s.nuggetBoostUntil,
+    nuggetRngState: s.nuggetRngState,
+    guideStep: s.guideStep,
     rngState: s.rngState,
     popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
@@ -165,6 +181,20 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     ...d,
     machines: d.machines.map((m: any) => (m.type === 'pad' ? { ...m, charge: 0, boosts: 0 } : m)),
   }),
+  // v10 (M15): empty charm slots (fromSave opens those its milestones earned), no nugget yet (fromSave
+  // schedules one), the guide done (it is for new saves). Lucky Pop and Tight Press are charms now: picks of
+  // them stay in cardsPicked (they count toward Factory Level) but do nothing; an offer showing one is redrawn.
+  9: (d) => ({
+    ...d,
+    charms: [null, null, null],
+    charmSlotsOpen: 0,
+    nugget: null,
+    nuggetNextAt: null,
+    nuggetBoostUntil: 0,
+    nuggetRngState: (d.rngState ^ 0x6a09e667) >>> 0,
+    guideStep: GUIDE_STEPS.length,
+    cardOffer: d.cardOffer && d.cardOffer.every((c: string) => (CARD_IDS as readonly string[]).includes(c)) ? d.cardOffer : null,
+  }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -206,6 +236,12 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.vein = d.vein;
   s.veinPending = d.veinPending;
   s.popRngState = d.popRngState;
+  s.charms = [...d.charms];
+  s.charmSlotsOpen = d.charmSlotsOpen;
+  s.nugget = d.nugget ? { ...d.nugget } : null;
+  s.nuggetBoostUntil = d.nuggetBoostUntil;
+  s.nuggetRngState = d.nuggetRngState;
+  s.guideStep = d.guideStep;
   s.pendingOverlays = d.pendingOverlays;
   s.milestonesReached = d.milestonesReached;
   s.cardOffer = d.cardOffer ? [...d.cardOffer] : null;
@@ -229,7 +265,9 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.diamondBucket = st.diamondBucket;
   s.offlineCoinHistory = [...st.offlineCoinHistory];
   s.offlineDiamondHistory = [...st.offlineDiamondHistory];
-  checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned
+  if (d.nuggetNextAt === null) scheduleNugget(s); // a migrated v9 save: the first nugget, from its clock
+  else s.nuggetNextAt = d.nuggetNextAt;
+  checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned (and opens charm slots)
   return { state: s, prefs: { volume: d.volume, muted: d.muted, reduceMotion: d.reduceMotion } };
 }
 
