@@ -1,6 +1,9 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { TIER_NAMES, addMiner, beltSpeed, minerRate, minerRateRaw, minerRateCap, supplyCap, padHoldTicks } from './sim';
+import {
+  TIER_NAMES, addMiner, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
+  padHoldTicks,
+} from './sim';
 
 export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
@@ -36,10 +39,11 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
     case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'padHold': return Math.max(0, Math.ceil((st.padHoldMax - st.padHoldTicks) / st.padHoldStep));
     case 'beltSpeed': {
-      // First level whose speed reaches the cap.
+      // First level whose speed reaches the cap, less the levels that belt cards gave.
       let n = 0;
       while (st.beltSpeed * Math.pow(st.beltSpeedGrowth, n) < st.beltSpeedCap && n < 1000) n++;
-      return n;
+      const free = cardLevel(s, 'beltLevel') * st.cards.beltLevel.bonus;
+      return Math.max(n - free, s.levels.beltSpeed);
     }
     case 'minerSpeed': {
       // Capped by supply: levels past the first one that reaches the cap do nothing until the belt is faster.
@@ -131,7 +135,7 @@ export function describe(s: SimState, id: UpgradeId): string {
     }
     case 'beltSpeed': {
       const now = beltSpeed(s);
-      const next = Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, s.levels.beltSpeed + 1), st.beltSpeedCap);
+      const next = beltSpeedAt(s, beltLevel(s) + 1);
       return maxed ? `${fmt(now)} slots/s (cap)` : `${fmt(now)} → ${fmt(next)} slots/s`;
     }
     case 'padHold': {

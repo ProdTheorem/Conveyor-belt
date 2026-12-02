@@ -1,5 +1,6 @@
 // Offline earnings. Pure simulation: never import Phaser here.
 import type { OfflineReward, SimState } from './sim';
+import { cardLevel, checkMilestones } from './sim';
 
 const HOUR = 3600;
 
@@ -17,11 +18,14 @@ export const offlineDiamondRate = (s: SimState) => average(s.offlineDiamondHisto
 /** Factory Level = cards picked. */
 export const factoryLevel = (s: SimState) => s.cardsPicked.length;
 
-/** Offline cap in seconds: capHours + capHoursPerLevel × Factory Level, at most capHoursMax. */
-export function offlineCapSeconds(s: SimState): number {
+/** Offline cap in hours: capHours + capHoursPerLevel × Factory Level + the offline cap cards, at most capHoursMax. */
+export function offlineCapHours(s: SimState): number {
   const o = s.settings.offline;
-  return Math.min(o.capHours + o.capHoursPerLevel * factoryLevel(s), o.capHoursMax) * HOUR;
+  const card = s.settings.cards.offlineCap.bonus * cardLevel(s, 'offlineCap');
+  return Math.min(o.capHours + o.capHoursPerLevel * factoryLevel(s) + card, o.capHoursMax);
 }
+
+export const offlineCapSeconds = (s: SimState) => offlineCapHours(s) * HOUR;
 
 /**
  * What `awaySeconds` away pays: rate × 60 s average × min(away, cap), for coins and diamonds.
@@ -64,6 +68,7 @@ export function collectOffline(s: SimState): OfflineReward | null {
   s.diamondsSold += r.diamonds;
   s.diamondsSoldRun += r.diamonds;
   s.pendingOffline = null;
+  checkMilestones(s); // cards earned while away queue behind the welcome-back screen
   return r;
 }
 

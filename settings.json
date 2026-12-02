@@ -66,5 +66,20 @@
   },
   "shop": {
     "bulkAmount": 10
+  },
+  "cards": {
+    "milestones": [100, 1000, 10000, 100000, 1000000],
+    "milestoneGrowth": 10,
+    "offerCount": 3,
+    "minerRate": { "bonus": 0.25, "max": 8 },
+    "padHold": { "bonus": 8, "max": 4 },
+    "beltLevel": { "bonus": 1, "max": 5 },
+    "freeMiner": { "bonus": 1, "max": 5 },
+    "vault": { "bonus": 1.25, "max": 8 },
+    "ironValue": { "bonus": 2, "max": 3 },
+    "offlineCap": { "bonus": 2, "max": 4 },
+    "popSkip": { "bonus": 0.05, "max": 4 },
+    "compactorNeed": { "bonus": 1, "max": 1 },
+    "freePad": { "bonus": 1, "max": 7 }
   }
 }
