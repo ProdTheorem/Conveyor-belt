@@ -1,0 +1,137 @@
+// Shop upgrades. Pure simulation: never import Phaser here.
+import type { SimState } from './sim';
+import { addMiner, beltSpeed, minerRate, padHoldTicks } from './sim';
+
+export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold';
+export type ShopTab = 'Miners' | 'Belt' | 'Machines';
+export type BuyMode = 1 | 'bulk' | 'max';
+
+export const TABS: ShopTab[] = ['Miners', 'Belt', 'Machines'];
+export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
+  { id: 'miners', tab: 'Miners', name: 'Miners' },
+  { id: 'minerSpeed', tab: 'Miners', name: 'Miner speed' },
+  { id: 'beltSpeed', tab: 'Belt', name: 'Belt speed' },
+  { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
+  { id: 'pads', tab: 'Machines', name: 'Pads' },
+  { id: 'padHold', tab: 'Machines', name: 'Pad hold' },
+];
+
+const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
+
+/** Current level of an upgrade (0 = nothing bought). */
+export function level(s: SimState, id: UpgradeId): number {
+  const st = s.settings;
+  switch (id) {
+    case 'miners': return s.miners.length - st.minerCountStart;
+    case 'pads': return s.pads.length - st.padsStart;
+    case 'tierUnlock': return s.tierCap - st.tierCapStart;
+    default: return s.levels[id];
+  }
+}
+
+/** Highest level an upgrade can reach. */
+export function maxLevel(s: SimState, id: UpgradeId): number {
+  const st = s.settings;
+  switch (id) {
+    case 'miners': return st.minerCountMax - st.minerCountStart;
+    case 'pads': return st.padsMax - st.padsStart;
+    case 'tierUnlock': return st.cost.tierUnlock.length;
+    case 'padHold': return Math.max(0, Math.ceil((st.padHoldMax - st.padHoldTicks) / st.padHoldStep));
+    case 'beltSpeed': {
+      // First level whose speed reaches the cap.
+      let n = 0;
+      while (st.beltSpeed * Math.pow(st.beltSpeedGrowth, n) < st.beltSpeedCap && n < 1000) n++;
+      return n;
+    }
+    case 'minerSpeed': return Infinity;
+  }
+}
+
+const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold' } as const;
+
+/** Price of going from level n to n+1. Growth upgrades cost base × growth^n; tier unlocks use their price list. */
+export function costAt(s: SimState, id: UpgradeId, n: number): number {
+  if (id === 'tierUnlock') return s.settings.cost.tierUnlock[n] ?? Infinity;
+  const c = s.settings.cost[COST_KEY[id]];
+  return c.base * Math.pow(c.growth, n);
+}
+
+/** How many levels a buy would get, and their total cost. count 0 means the buy is refused. */
+export function quote(s: SimState, id: UpgradeId, mode: BuyMode): { count: number; cost: number } {
+  const lv = level(s, id);
+  const left = maxLevel(s, id) - lv;
+  if (left <= 0) return { count: 0, cost: 0 };
+  if (mode === 'max') {
+    let count = 0;
+    let cost = 0;
+    while (count < left) {
+      const next = costAt(s, id, lv + count);
+      if (cost + next > s.coins) break;
+      cost += next;
+      count++;
+    }
+    // Nothing affordable: show the price of one level.
+    return count > 0 ? { count, cost } : { count: 0, cost: costAt(s, id, lv) };
+  }
+  const want = Math.min(mode === 'bulk' ? s.settings.shop.bulkAmount : 1, left);
+  let cost = 0;
+  for (let k = 0; k < want; k++) cost += costAt(s, id, lv + k);
+  return { count: cost <= s.coins ? want : 0, cost };
+}
+
+export function isMaxed(s: SimState, id: UpgradeId): boolean {
+  return level(s, id) >= maxLevel(s, id);
+}
+
+export function canBuy(s: SimState, id: UpgradeId, mode: BuyMode): boolean {
+  return quote(s, id, mode).count > 0;
+}
+
+function applyLevel(s: SimState, id: UpgradeId): void {
+  switch (id) {
+    case 'miners': addMiner(s); break;
+    case 'pads': s.pads.push({ slot: null, timer: 0 }); break;
+    case 'tierUnlock': s.tierCap++; break;
+    default: s.levels[id]++;
+  }
+}
+
+/** Buys levels. All-or-nothing for x1 and x10; Max buys as many as you can afford. Returns levels bought. */
+export function buy(s: SimState, id: UpgradeId, mode: BuyMode = 1): number {
+  const q = quote(s, id, mode);
+  if (q.count === 0) return 0;
+  s.coins = Math.max(0, s.coins - q.cost);
+  for (let k = 0; k < q.count; k++) applyLevel(s, id);
+  return q.count;
+}
+
+export const buyMiner = (s: SimState) => buy(s, 'miners') > 0;
+export const buyPad = (s: SimState) => buy(s, 'pads') > 0;
+
+/** One-line value now and after the next level, for the shop row. */
+export function describe(s: SimState, id: UpgradeId): string {
+  const st = s.settings;
+  const fmt = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
+  const maxed = isMaxed(s, id);
+  switch (id) {
+    case 'miners': return `${s.miners.length}/${st.minerCountMax} miners`;
+    case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
+    case 'tierUnlock':
+      return maxed ? `Up to ${TIER_NAMES[s.tierCap]}` : `Up to ${TIER_NAMES[s.tierCap]} → ${TIER_NAMES[s.tierCap + 1]}`;
+    case 'minerSpeed': {
+      const now = minerRate(s);
+      const cap = beltSpeed(s);
+      const capped = now >= cap ? ' (1/tick max)' : '';
+      return `${fmt(Math.min(now, cap))} → ${fmt(now * st.minerRateGrowth)} drops/s${capped}`;
+    }
+    case 'beltSpeed': {
+      const now = beltSpeed(s);
+      const next = Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, s.levels.beltSpeed + 1), st.beltSpeedCap);
+      return maxed ? `${fmt(now)} slots/s (cap)` : `${fmt(now)} → ${fmt(next)} slots/s`;
+    }
+    case 'padHold': {
+      const now = padHoldTicks(s);
+      return maxed ? `${now} ticks` : `${now} → ${Math.min(now + st.padHoldStep, st.padHoldMax)} ticks`;
+    }
+  }
+}

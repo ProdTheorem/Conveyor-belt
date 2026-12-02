@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
-import { createState, advance, tick, pop, placePad, buyPad, removePad, SimState } from '../src/sim/sim';
+import { createState, advance, tick, pop, placePad, removePad, SimState } from '../src/sim/sim';
+import { buyPad } from '../src/sim/shop';
 
 const FRAME = 1 / 60;
 function run(s: SimState, seconds: number): void {

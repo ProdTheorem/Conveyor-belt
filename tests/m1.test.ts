@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
-import { createState, advance, buyMiner, SimState } from '../src/sim/sim';
+import { createState, advance, SimState } from '../src/sim/sim';
+import { buyMiner } from '../src/sim/shop';
 import { formatNumber } from '../src/sim/format';
 
 const FRAME = 1 / 60;

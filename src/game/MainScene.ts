@@ -1,21 +1,35 @@
 import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
-  SimState, createState, advance, buyMiner, canBuyMiner, minerCost, coinsPerSecond, addDebugCoins,
-  buyPad, canBuyPad, padCost, placePad, removePad, canPlacePad,
+  SimState, createState, advance, coinsPerSecond, addDebugCoins, placePad, removePad, canPlacePad,
+  padHoldTicks, minersBlocked,
 } from '../sim/sim';
+import {
+  BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
+} from '../sim/shop';
 import { formatNumber } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
 
 const PAD_COLOR = 0xb48cff;
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
+const GLOW = 0x7fe3a8;
+const BTN = 0x2a3140;
+const BTN_ON = 0x2f6b4a;
+
+interface ShopRow {
+  id: UpgradeId;
+  tab: ShopTab;
+  box: Phaser.GameObjects.Container;
+  glow: Phaser.GameObjects.Graphics;
+  title: Phaser.GameObjects.Text;
+  detail: Phaser.GameObjects.Text;
+  price: Phaser.GameObjects.Text;
+}
 
 export class MainScene extends Phaser.Scene {
   sim!: SimState;
   private gfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
-  private padBuyBg!: Phaser.GameObjects.Rectangle;
-  private padBuyText!: Phaser.GameObjects.Text;
   private trayText!: Phaser.GameObjects.Text;
   /** One rectangle per owned pad, same index as sim.pads. */
   private padObjs: Phaser.GameObjects.Rectangle[] = [];
@@ -27,8 +41,12 @@ export class MainScene extends Phaser.Scene {
   private lastPopMs = -Infinity;
   private coinsText!: Phaser.GameObjects.Text;
   private rateText!: Phaser.GameObjects.Text;
-  private buyBg!: Phaser.GameObjects.Rectangle;
-  private buyText!: Phaser.GameObjects.Text;
+  private shopTab: ShopTab = 'Miners';
+  private buyMode: BuyMode = 1;
+  private shopRows: ShopRow[] = [];
+  private tabButtons: { tab: ShopTab; bg: Phaser.GameObjects.Rectangle }[] = [];
+  private modeButtons: { mode: BuyMode; bg: Phaser.GameObjects.Rectangle }[] = [];
+  private blockedText!: Phaser.GameObjects.Text;
   private panel?: Phaser.GameObjects.Container;
   private fpsText?: Phaser.GameObjects.Text;
   private speedButtons: { speed: number; bg: Phaser.GameObjects.Rectangle }[] = [];
@@ -76,26 +94,104 @@ export class MainScene extends Phaser.Scene {
     const v = LAYOUT.vault;
     this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', color: '#0d0f14' }).setOrigin(0.5).setDepth(1);
 
-    // Shop: Buy miner
-    const sx = LAYOUT.shop.x + 20;
-    this.add.text(sx, 72, 'SHOP', { ...FONT, fontSize: '16px', color: '#9aa3ad' });
-    this.buyBg = this.add.rectangle(sx, 100, LAYOUT.shop.w - 40, 48, 0x2a3140).setOrigin(0)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', () => buyMiner(this.sim));
-    this.buyText = this.add.text(sx + 12, 108, '', { ...FONT, fontSize: '14px' });
-    this.padBuyBg = this.add.rectangle(sx, 160, LAYOUT.shop.w - 40, 48, 0x2a3140).setOrigin(0)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) buyPad(this.sim); });
-    this.padBuyText = this.add.text(sx + 12, 168, '', { ...FONT, fontSize: '14px' });
-    this.add.text(sx, 220, 'Drag pads from the tray onto the belt.\nRight-click a pad to put it back.', {
-      ...FONT, fontSize: '12px', color: '#9aa3ad',
-    });
+    this.createShop();
 
     if (import.meta.env.DEV) {
       this.createTestPanel();
       if (new URLSearchParams(location.search).has('fpstest')) this.runFpsTest();
     }
     (window as unknown as { __scene: MainScene }).__scene = this;
+  }
+
+  private createShop(): void {
+    const x0 = LAYOUT.shop.x + 16;
+    const w = LAYOUT.shop.w - 32;
+    this.add.rectangle(LAYOUT.shop.x, LAYOUT.topBarH, LAYOUT.shop.w, LAYOUT.height - LAYOUT.topBarH, 0x12151c).setOrigin(0);
+    this.add.text(x0, 70, 'SHOP', { ...FONT, fontSize: '16px', color: '#9aa3ad' });
+
+    // Buy amount: x1 / x10 / Max
+    const modes: { mode: BuyMode; label: string }[] = [
+      { mode: 1, label: 'x1' },
+      { mode: 'bulk', label: `x${this.sim.settings.shop.bulkAmount}` },
+      { mode: 'max', label: 'Max' },
+    ];
+    modes.forEach(({ mode, label }, i) => {
+      const bx = x0 + w - (modes.length - i) * 52 + 4;
+      const bg = this.add.rectangle(bx, 66, 48, 26, BTN).setOrigin(0)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.buyMode = mode; });
+      this.add.text(bx + 24, 79, label, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+      this.modeButtons.push({ mode, bg });
+    });
+
+    // Tabs
+    const tw = (w - 8) / TABS.length;
+    TABS.forEach((tab, i) => {
+      const bx = x0 + i * (tw + 4);
+      const bg = this.add.rectangle(bx, 104, tw, 30, BTN).setOrigin(0)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.shopTab = tab; });
+      this.add.text(bx + tw / 2, 119, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+      this.tabButtons.push({ tab, bg });
+    });
+
+    // Rows: each tab lays out its own rows from the top.
+    const perTab = new Map<ShopTab, number>();
+    for (const u of UPGRADES) {
+      const k = perTab.get(u.tab) ?? 0;
+      perTab.set(u.tab, k + 1);
+      const h = 64;
+      const box = this.add.container(x0, 150 + k * (h + 12));
+      const glow = this.add.graphics();
+      const bg = this.add.rectangle(0, 0, w, h, 0x1f2430).setOrigin(0)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) buy(this.sim, u.id, this.buyMode); });
+      const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
+      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' });
+      const price = this.add.text(w - 12, 9, '', { ...FONT, fontSize: '14px', color: '#f2c94c', align: 'right' }).setOrigin(1, 0);
+      box.add([glow, bg, title, detail, price]);
+      this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
+    }
+
+    this.blockedText = this.add.text(x0, 330, '', { ...FONT, fontSize: '13px' });
+    this.add.text(x0, 360, 'Drag pads from the tray onto the belt.\nRight-click a pad to put it back.', {
+      ...FONT, fontSize: '12px', color: '#9aa3ad',
+    });
+  }
+
+  private updateShop(): void {
+    const s = this.sim;
+    const w = LAYOUT.shop.w - 32;
+    const h = 64;
+    const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
+    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN);
+    for (const b of this.modeButtons) b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN);
+    for (const r of this.shopRows) {
+      const show = r.tab === this.shopTab;
+      r.box.setVisible(show);
+      if (!show) continue;
+      const name = UPGRADES.find((u) => u.id === r.id)!.name;
+      const maxed = isMaxed(s, r.id);
+      const lv = level(s, r.id);
+      const max = maxLevel(s, r.id);
+      r.title.setText(`${name}  ${Number.isFinite(max) ? `Lv ${lv}/${max}` : `Lv ${lv}`}`);
+      r.detail.setText(describe(s, r.id));
+      const q = quote(s, r.id, this.buyMode);
+      const ok = q.count > 0;
+      if (maxed) r.price.setText('MAX');
+      else if (this.buyMode === 'max') r.price.setText(`${ok ? `+${q.count}  ` : ''}${formatNumber(q.cost)}`);
+      else {
+        const want = Math.min(this.buyMode === 'bulk' ? s.settings.shop.bulkAmount : 1, max - lv);
+        r.price.setText(`${want > 1 ? `+${want}  ` : ''}${formatNumber(q.cost)}`);
+      }
+      r.box.setAlpha(ok ? 1 : 0.4);
+      r.glow.clear();
+      if (ok) {
+        r.glow.lineStyle(8, GLOW, pulse).strokeRoundedRect(-3, -3, w + 6, h + 6, 6);
+        r.glow.lineStyle(2, GLOW, 1).strokeRect(0, 0, w, h);
+      }
+    }
+    this.blockedText.setText(`Miners blocked ${Math.round(minersBlocked(s) * 100)}%`);
   }
 
   private createTestPanel(): void {
@@ -230,19 +326,7 @@ export class MainScene extends Phaser.Scene {
     this.coinsText.setText(`${formatNumber(s.coins)} coins`);
     this.rateText.setText(`${formatNumber(coinsPerSecond(s) * s.gameSpeed)} coins/s`);
 
-    const maxed = s.miners.length >= s.settings.minerCountMax;
-    this.buyText.setText(maxed
-      ? `Buy miner   ${s.miners.length}/${s.settings.minerCountMax}\nMAX`
-      : `Buy miner   ${s.miners.length}/${s.settings.minerCountMax}\nCost ${formatNumber(minerCost(s))}`);
-    const ok = canBuyMiner(s);
-    this.buyBg.setFillStyle(ok ? 0x2f6b4a : 0x2a3140);
-    this.buyBg.setAlpha(ok ? 1 : 0.6);
-
-    const padsMaxed = s.pads.length >= s.settings.padsMax;
-    this.padBuyText.setText(`Buy pad   ${s.pads.length}/${s.settings.padsMax}\n${padsMaxed ? 'MAX' : `Cost ${formatNumber(padCost(s))}`}`);
-    const padOk = canBuyPad(s);
-    this.padBuyBg.setFillStyle(padOk ? 0x2f6b4a : 0x2a3140);
-    this.padBuyBg.setAlpha(padOk ? 1 : 0.6);
+    this.updateShop();
 
     if (this.panel) {
       this.fpsSamples.push(this.game.loop.actualFps);
@@ -344,7 +428,7 @@ export class MainScene extends Phaser.Scene {
     // Pad timers: a thin bar right of the belt.
     for (const p of s.pads) {
       if (p.slot === null || p.timer <= 0) continue;
-      const frac2 = p.timer / s.settings.padHoldTicks;
+      const frac2 = Math.min(1, p.timer / padHoldTicks(s));
       ig.fillStyle(PAD_COLOR);
       ig.fillRect(LAYOUT.beltX + LAYOUT.beltW + 8, slotTop(p.slot) + 2 + (LAYOUT.slotH - 4) * (1 - frac2), 3,
         (LAYOUT.slotH - 4) * frac2);
