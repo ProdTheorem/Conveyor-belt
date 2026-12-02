@@ -12,15 +12,44 @@ function writeSave(json) {
   const tmp = path.join(path.dirname(file), 'save.tmp');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, json);
+  // Keep the previous save as save.bak, in case the new one is ever unreadable.
+  // Only a file that still parses becomes the backup, so a bad save never replaces a good save.bak.
+  const old = readOrNull(file);
+  if (old !== null && parses(old)) fs.writeFileSync(path.join(path.dirname(file), 'save.bak'), old);
   fs.renameSync(tmp, file);
 }
 
-ipcMain.on('save:read', (e) => {
+function parses(json) {
   try {
-    e.returnValue = fs.readFileSync(saveFile(), 'utf8');
+    JSON.parse(json);
+    return true;
   } catch {
-    e.returnValue = null;
+    return false;
   }
+}
+
+function readOrNull(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+ipcMain.on('save:read', (e) => {
+  e.returnValue = readOrNull(saveFile());
+});
+ipcMain.on('save:readBackup', (e) => {
+  e.returnValue = readOrNull(path.join(path.dirname(saveFile()), 'save.bak'));
+});
+ipcMain.on('save:keepCorrupt', (e, json) => {
+  const name = 'save.corrupt.json';
+  try {
+    fs.writeFileSync(path.join(path.dirname(saveFile()), name), String(json));
+  } catch {
+    // Nothing more we can do; the notice still tells the player.
+  }
+  e.returnValue = name;
 });
 ipcMain.handle('save:write', (_e, json) => writeSave(json));
 ipcMain.on('save:writeSync', (e, json) => {

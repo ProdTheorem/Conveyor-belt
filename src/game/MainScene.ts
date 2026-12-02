@@ -12,8 +12,8 @@ import { formatNumber, goalText } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
-import { collectOffline, formatDuration, goOffline, offlineCapSeconds } from '../sim/offline';
-import { readSave, storageName, writeSave, writeSaveSync } from './storage';
+import { collectOffline, formatDuration, goOffline, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
+import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 import { canSmelt, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
 
@@ -73,6 +73,9 @@ export class MainScene extends Phaser.Scene {
   /** Off for the FPS test, so it never touches the real save. */
   private saving = true;
   private autosaveMs = 0;
+  private lastWallMs = Date.now();
+  private saveNotice: Phaser.GameObjects.Text | null = null;
+  private saveNoticeText = '';
   private welcome!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
   private muteText!: Phaser.GameObjects.Text;
   private progress!: { bar: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
@@ -152,6 +155,14 @@ export class MainScene extends Phaser.Scene {
         this.prefs.muted = !this.prefs.muted;
         void this.save();
       });
+
+    // A save that couldn't be read: say so until the player clicks the notice away.
+    if (this.saveNoticeText) {
+      this.saveNotice = this.add.text(LAYOUT.width / 2, LAYOUT.topBarH + 8, `${this.saveNoticeText}  (click to close)`, {
+        ...FONT, fontSize: '14px', color: '#ffffff', backgroundColor: '#a3342b', padding: { x: 10, y: 6 },
+      }).setOrigin(0.5, 0).setDepth(40).setInteractive({ useHandCursor: true })
+        .on('pointerdown', () => this.saveNotice?.destroy());
+    }
 
     // Save on quit (closing the Electron window or the browser tab).
     window.addEventListener('beforeunload', () => this.saveSync());
@@ -259,20 +270,39 @@ export class MainScene extends Phaser.Scene {
     this.blockedText.setText(`Miners blocked ${Math.round(minersBlocked(s) * 100)}%`);
   }
 
-  /** Reads the save (if any): migrate, apply the offline rule, restore. A bad file is logged and left alone. */
+  /**
+   * Reads the save (if any): migrate, apply the offline rule, restore.
+   * A file that can't be read is kept as a copy, the backup is tried, and the player is told.
+   */
   private loadSave(): void {
     let json: string | null = null;
     try {
       json = readSave();
-      if (!json) return;
+    } catch (e) {
+      console.error('save: could not read', e);
+    }
+    if (!json) return;
+    if (this.tryLoad(json, storageName)) return;
+    const kept = keepCorruptSave(json);
+    const bak = readBackup();
+    if (bak && this.tryLoad(bak, 'backup')) {
+      this.saveNoticeText = `Save couldn't be read (kept as ${kept}). Restored the backup.`;
+    } else {
+      this.saveNoticeText = `Save couldn't be read (kept as ${kept}). Started a new game.`;
+    }
+  }
+
+  private tryLoad(json: string, from: string): boolean {
+    try {
       const { state, prefs, reward, savedAt } = loadGame(this.sim.settings, json, Date.now());
       this.sim = state;
       this.prefs = prefs;
-      console.log(`save: loaded from ${storageName} (saved ${new Date(savedAt).toISOString()})` +
+      console.log(`save: loaded from ${from} (saved ${new Date(savedAt).toISOString()})` +
         (reward ? `, away ${formatDuration(reward.awaySeconds)}` : ', no offline reward'));
+      return true;
     } catch (e) {
-      console.error('save: could not load, starting a new game', e);
-      this.saving = false; // don't overwrite a file we couldn't read
+      console.error(`save: could not load ${from}`, e);
+      return false;
     }
   }
 
@@ -691,7 +721,15 @@ export class MainScene extends Phaser.Scene {
     // A card overlay pauses the game until a card is picked.
     const picking = this.updateCards();
     const smelting = this.updateSmelt();
-    if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
+    // The Mac slept or the window stalled: pay the gap instead of dropping it.
+    const now = Date.now();
+    const gap = (now - this.lastWallMs) / 1000;
+    this.lastWallMs = now;
+    if (gap >= s.settings.offline.gapSeconds && !this.paused) {
+      const how = resumeAfterGap(s, gap);
+      console.log(`gap: ${formatDuration(gap)} → ${how}`);
+      if (how === 'offline') void this.save();
+    } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
     if (this.stressFill) fillEmpty(s);
     this.playPops();
     this.syncPads();

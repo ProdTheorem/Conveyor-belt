@@ -39,6 +39,8 @@
   "offline": {
     "rate": 0.7,
     "minAwaySeconds": 60,
+    "gapSeconds": 1,
+    "maxCatchUpTicks": 20000,
     "averageSeconds": 60,
     "capHours": 8,
     "capHoursPerLevel": 1,

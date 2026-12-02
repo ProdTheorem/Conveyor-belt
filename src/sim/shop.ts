@@ -20,11 +20,22 @@ export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'compactors', tab: 'Machines', name: 'Compactor' },
 ];
 
+/** Miners the free miner card gave: they don't count as bought, so they never raise the miner price. */
+function cardMiners(s: SimState): number {
+  const given = cardLevel(s, 'freeMiner') * s.settings.cards.freeMiner.bonus;
+  return Math.min(given, s.miners.length - s.settings.minerCountStart);
+}
+
+/** True when the miners you own already drop the most the belt allows, so another miner adds no drops. */
+export function supplyFull(s: SimState): boolean {
+  return minerRateRaw(s) * s.miners.length >= supplyCap(s) - 1e-9;
+}
+
 /** Current level of an upgrade (0 = nothing bought). */
 export function level(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
-    case 'miners': return s.miners.length - st.minerCountStart;
+    case 'miners': return s.miners.length - st.minerCountStart - cardMiners(s);
     case 'pads': return s.pads.length - st.padsStart;
     case 'tierUnlock': return s.tierCap - st.tierCapStart;
     case 'compactors': return s.compactors.length;
@@ -36,7 +47,7 @@ export function level(s: SimState, id: UpgradeId): number {
 export function maxLevel(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
-    case 'miners': return st.minerCountMax - st.minerCountStart;
+    case 'miners': return st.minerCountMax - st.minerCountStart - cardMiners(s);
     case 'pads': return st.padsMax - st.padsStart;
     case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'compactors': return st.compactor.max;
@@ -127,6 +138,8 @@ export function describe(s: SimState, id: UpgradeId): string {
   switch (id) {
     case 'miners': {
       const supply = minerRate(s) * s.miners.length;
+      // Supply full: another miner adds no drops until the belt is faster.
+      if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax} miners, supply full: buy belt speed`;
       return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
     case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
