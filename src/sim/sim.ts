@@ -23,8 +23,16 @@ export interface PopEvent {
   tier: Tier;
 }
 
+/** Upgrade levels that change a rate (miner count, pads and tier cap live in their own fields). */
+export interface Levels {
+  minerSpeed: number;
+  beltSpeed: number;
+  padHold: number;
+}
+
 export interface SimState {
   settings: Settings;
+  levels: Levels;
   slots: (Tier | null)[];
   /** True for slots whose item moved in during the last tick (for drawing only). */
   moved: boolean[];
@@ -50,12 +58,17 @@ export interface SimState {
   rateHistory: number[];
   rateBucket: number;
   rateBucketTime: number;
+  /** Per game second: [miner-ticks spent ready but blocked, miner-ticks], newest last. */
+  blockedHistory: [number, number][];
+  blockedBucket: number;
+  minerTickBucket: number;
 }
 
 export function createState(settings: Settings): SimState {
   const n = settings.slotCount;
   const s: SimState = {
     settings,
+    levels: { minerSpeed: 0, beltSpeed: 0, padHold: 0 },
     slots: new Array(n).fill(null),
     moved: new Array(n).fill(false),
     miners: [],
@@ -74,13 +87,47 @@ export function createState(settings: Settings): SimState {
     rateHistory: [],
     rateBucket: 0,
     rateBucketTime: 0,
+    blockedHistory: [],
+    blockedBucket: 0,
+    minerTickBucket: 0,
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
   for (let i = 0; i < settings.padsStart; i++) s.pads.push({ slot: null, timer: 0 });
   return s;
 }
 
-function addMiner(s: SimState): void {
+/** Belt slots per second: base × growth^level, capped. */
+export function beltSpeed(s: SimState): number {
+  const st = s.settings;
+  return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, s.levels.beltSpeed), st.beltSpeedCap);
+}
+
+/** Drops per second per miner from upgrades alone, before the supply cap. */
+export function minerRateRaw(s: SimState): number {
+  return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed);
+}
+
+/** Most drops per second all miners together may make: minerSupplyCap × belt speed. */
+export function supplyCap(s: SimState): number {
+  return s.settings.minerSupplyCap * beltSpeed(s);
+}
+
+/** Most drops per second one miner may make: the supply cap shared by the miners you own. */
+export function minerRateCap(s: SimState): number {
+  return supplyCap(s) / Math.max(1, s.miners.length);
+}
+
+/** Drops per second per miner: the upgraded rate, capped so full supply stays near belt capacity. */
+export function minerRate(s: SimState): number {
+  return Math.min(minerRateRaw(s), minerRateCap(s));
+}
+
+export function padHoldTicks(s: SimState): number {
+  const st = s.settings;
+  return Math.min(st.padHoldTicks + st.padHoldStep * s.levels.padHold, st.padHoldMax);
+}
+
+export function addMiner(s: SimState): void {
   s.miners.push({ slot: s.settings.minerSlots[s.miners.length], progress: 0 });
 }
 
@@ -117,7 +164,7 @@ function padHolds(s: SimState, pad: Pad, slot: number): boolean {
 
 function itemEntered(s: SimState, slot: number): void {
   const pad = padAt(s, slot);
-  if (pad) pad.timer = s.settings.padHoldTicks;
+  if (pad) pad.timer = padHoldTicks(s);
 }
 
 /**
@@ -175,16 +222,22 @@ export function tick(s: SimState): void {
   }
 
   // 2. Drop: progress grows by minerRate / beltSpeed per tick, capped at 1.
-  const inc = s.settings.minerRate / s.settings.beltSpeed;
+  const speed = beltSpeed(s);
+  const inc = minerRate(s) / speed;
   for (const m of s.miners) {
     m.progress += inc;
-    if (m.progress >= 1 && slots[m.slot] === null) {
-      slots[m.slot] = 0;
-      m.progress -= 1;
-      itemEntered(s, m.slot);
+    if (m.progress >= 1) {
+      if (slots[m.slot] === null) {
+        slots[m.slot] = 0;
+        m.progress -= 1;
+        itemEntered(s, m.slot);
+      } else {
+        s.blockedBucket++;
+      }
     }
     if (m.progress > 1) m.progress = 1;
   }
+  s.minerTickBucket += s.miners.length;
 
   // 3. Pop.
   pop(s);
@@ -193,11 +246,16 @@ export function tick(s: SimState): void {
   for (const p of s.pads) if (p.slot !== null && p.timer > 0) p.timer--;
 
   s.ticks++;
-  s.time += 1 / s.settings.beltSpeed;
+  s.time += 1 / speed;
+  const win = s.settings.rateWindowSeconds;
   while (s.time - s.rateBucketTime >= 1) {
     s.rateHistory.push(s.rateBucket);
-    if (s.rateHistory.length > s.settings.rateWindowSeconds) s.rateHistory.shift();
+    if (s.rateHistory.length > win) s.rateHistory.shift();
+    s.blockedHistory.push([s.blockedBucket, s.minerTickBucket]);
+    if (s.blockedHistory.length > win) s.blockedHistory.shift();
     s.rateBucket = 0;
+    s.blockedBucket = 0;
+    s.minerTickBucket = 0;
     s.rateBucketTime += 1;
   }
 }
@@ -208,7 +266,7 @@ export function tick(s: SimState): void {
  * Returns the number of ticks run.
  */
 export function advance(s: SimState, realDt: number): number {
-  s.acc += realDt * s.settings.beltSpeed * s.gameSpeed;
+  s.acc += realDt * beltSpeed(s) * s.gameSpeed;
   let n = 0;
   while (s.acc >= 1 && n < s.settings.maxTicksPerFrame) {
     tick(s);
@@ -219,6 +277,17 @@ export function advance(s: SimState, realDt: number): number {
   return n;
 }
 
+/** Share of miner time (0..1) spent holding an item that could not drop, over the rate window. */
+export function minersBlocked(s: SimState): number {
+  let blocked = 0;
+  let total = 0;
+  for (const [b, t] of s.blockedHistory) {
+    blocked += b;
+    total += t;
+  }
+  return total > 0 ? blocked / total : 0;
+}
+
 /** Average coins per game second over the rate window. Multiply by gameSpeed for coins per real second. */
 export function coinsPerSecond(s: SimState): number {
   const h = s.rateHistory;
@@ -226,40 +295,6 @@ export function coinsPerSecond(s: SimState): number {
   let sum = 0;
   for (const v of h) sum += v;
   return sum / h.length;
-}
-
-export function minerCost(s: SimState): number {
-  const c = s.settings.cost.miner;
-  return c.base * Math.pow(c.growth, s.miners.length - s.settings.minerCountStart);
-}
-
-export function canBuyMiner(s: SimState): boolean {
-  return s.miners.length < s.settings.minerCountMax && s.coins >= minerCost(s);
-}
-
-/** Buys one miner into the next miner slot. Returns false (and changes nothing) if refused. */
-export function buyMiner(s: SimState): boolean {
-  if (!canBuyMiner(s)) return false;
-  s.coins -= minerCost(s);
-  addMiner(s);
-  return true;
-}
-
-export function padCost(s: SimState): number {
-  const c = s.settings.cost.pad;
-  return c.base * Math.pow(c.growth, s.pads.length - s.settings.padsStart);
-}
-
-export function canBuyPad(s: SimState): boolean {
-  return s.pads.length < s.settings.padsMax && s.coins >= padCost(s);
-}
-
-/** Buys one pad into the tray. Returns false (and changes nothing) if refused. */
-export function buyPad(s: SimState): boolean {
-  if (!canBuyPad(s)) return false;
-  s.coins -= padCost(s);
-  s.pads.push({ slot: null, timer: 0 });
-  return true;
 }
 
 /** Valid pad slots: 0 to slotCount-2, one machine per slot (a pad may stay on its own slot). */
@@ -275,7 +310,7 @@ export function placePad(s: SimState, index: number, slot: number): boolean {
   if (!canPlacePad(s, index, slot)) return false;
   const pad = s.pads[index];
   pad.slot = slot;
-  pad.timer = s.slots[slot] !== null ? s.settings.padHoldTicks : 0;
+  pad.timer = s.slots[slot] !== null ? padHoldTicks(s) : 0;
   return true;
 }
 

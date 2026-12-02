@@ -144,6 +144,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - Tier unlocks cost coins (gold 200, emerald 4,000, diamond 50,000).
 - No splitter for now. The Compactor replaces the combining machine.
 - The first pad is free.
+- Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow
 - Work on a branch per milestone (`m1-flow`, `m2-pops`, ...). Commit when the milestone's checkboxes pass, then push and open a pull request when Oscar asks.
