@@ -1,10 +1,10 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
 import type { OfflineReward, SimState, Tier } from './sim';
-import { createState } from './sim';
+import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 2;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -27,7 +27,10 @@ export interface SaveData {
   miners: { slot: number; progress: number }[];
   cardsPicked: string[];
   rngState: number;
+  popRngState: number;
   pendingOverlays: number;
+  milestonesReached: number;
+  cardOffer: string[] | null;
   pendingOffline: OfflineReward | null;
   depth: number;
   cores: number;
@@ -71,7 +74,10 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
     rngState: s.rngState,
+    popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
+    milestonesReached: s.milestonesReached,
+    cardOffer: s.cardOffer ? [...s.cardOffer] : null,
     pendingOffline: s.pendingOffline ? { ...s.pendingOffline } : null,
     depth: s.depth,
     cores: s.cores,
@@ -101,7 +107,11 @@ export function saveJson(s: SimState, prefs: Prefs, now: number): string {
 }
 
 /** Upgrades a save from version n to n+1. Add one entry per new version; never edit old ones. */
-const MIGRATIONS: Record<number, (d: any) => any> = {};
+const MIGRATIONS: Record<number, (d: any) => any> = {
+  // v2 (M6 cards): milestone count, the offer on screen, and the pop-skip RNG. Milestones a v1 save already
+  // passed are queued as cards on load (fromSave runs checkMilestones).
+  1: (d) => ({ ...d, popRngState: (d.rngState ^ 0x9e3779b9) >>> 0, milestonesReached: 0, cardOffer: null }),
+};
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
 export function migrate(raw: any): SaveData {
@@ -130,7 +140,10 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.pads = d.machines.filter((m) => m.type === 'pad').map((m) => ({ slot: m.slot, timer: m.timer }));
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
+  s.popRngState = d.popRngState;
   s.pendingOverlays = d.pendingOverlays;
+  s.milestonesReached = d.milestonesReached;
+  s.cardOffer = d.cardOffer ? [...d.cardOffer] : null;
   s.pendingOffline = d.pendingOffline ? { ...d.pendingOffline } : null;
   s.depth = d.depth;
   s.cores = d.cores;
@@ -149,6 +162,7 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.diamondBucket = st.diamondBucket;
   s.offlineCoinHistory = [...st.offlineCoinHistory];
   s.offlineDiamondHistory = [...st.offlineDiamondHistory];
+  checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned
   return { state: s, prefs: { volume: d.volume, muted: d.muted } };
 }
 

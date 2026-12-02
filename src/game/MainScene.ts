@@ -13,12 +13,15 @@ import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, offlineCapSeconds } from '../sim/offline';
 import { readSave, storageName, writeSave, writeSaveSync } from './storage';
+import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 
 const PAD_COLOR = 0xb48cff;
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
 const GLOW = 0x7fe3a8;
 const BTN = 0x2a3140;
 const BTN_ON = 0x2f6b4a;
+/** Card progress bar in the top bar. */
+const PROG = { x: 740, w: 200 };
 
 interface ShopRow {
   id: UpgradeId;
@@ -62,6 +65,12 @@ export class MainScene extends Phaser.Scene {
   private autosaveMs = 0;
   private welcome!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
   private muteText!: Phaser.GameObjects.Text;
+  private progress!: { bar: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
+  private cardUi!: {
+    root: Phaser.GameObjects.Container;
+    title: Phaser.GameObjects.Text;
+    cards: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text; level: Phaser.GameObjects.Text }[];
+  };
 
   constructor() {
     super('main');
@@ -106,8 +115,15 @@ export class MainScene extends Phaser.Scene {
     const v = LAYOUT.vault;
     this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', color: '#0d0f14' }).setOrigin(0.5).setDepth(1);
 
+    // Card progress (top bar, right of the coins)
+    this.progress = {
+      bar: this.add.graphics(),
+      text: this.add.text(PROG.x, 8, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' }),
+    };
+
     this.createShop();
     this.createWelcome();
+    this.createCards();
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
@@ -313,6 +329,73 @@ export class MainScene extends Phaser.Scene {
     ]);
   }
 
+  private createCards(): void {
+    const cw = 220;
+    const ch = 240;
+    const gap = 24;
+    const y = (LAYOUT.height - ch) / 2 + 20;
+    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.65).setOrigin(0).setInteractive();
+    const title = this.add.text(LAYOUT.width / 2, y - 70, '', { ...FONT, fontSize: '24px', align: 'center' }).setOrigin(0.5, 0);
+    root.add([dim, title]);
+    const cards = [];
+    const n = 3;
+    const x0 = (LAYOUT.width - (n * cw + (n - 1) * gap)) / 2;
+    for (let i = 0; i < n; i++) {
+      const x = x0 + i * (cw + gap);
+      const bg = this.add.rectangle(x, y, cw, ch, 0x1f2430).setOrigin(0).setStrokeStyle(2, 0x3a4458)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
+        .on('pointerout', () => bg.setStrokeStyle(2, 0x3a4458))
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (!p.leftButtonDown()) return;
+          const id = pickCard(this.sim, i);
+          if (!id) return;
+          bg.setStrokeStyle(2, 0x3a4458);
+          console.log(`card: picked ${id} (Factory Level ${factoryLevel(this.sim)})`);
+          void this.save();
+        });
+      const name = this.add.text(x + cw / 2, y + 28, '', { ...FONT, fontSize: '18px', color: '#f2c94c' }).setOrigin(0.5, 0);
+      const text = this.add.text(x + cw / 2, y + 90, '', {
+        ...FONT, fontSize: '15px', align: 'center', wordWrap: { width: cw - 32 },
+      }).setOrigin(0.5, 0);
+      const level = this.add.text(x + cw / 2, y + ch - 36, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' }).setOrigin(0.5, 0);
+      root.add([bg, name, text, level]);
+      cards.push({ bg, name, text, level });
+    }
+    this.cardUi = { root, title, cards };
+  }
+
+  /** Shows the card overlay (behind the welcome-back screen, which comes first). Returns true while it is up. */
+  private updateCards(): boolean {
+    const s = this.sim;
+    const offer = s.pendingOffline ? null : currentOffer(s);
+    this.cardUi.root.setVisible(offer !== null);
+    if (!offer) return false;
+    const more = s.pendingOverlays - 1;
+    this.cardUi.title.setText(`Pick a card${more > 0 ? `  (${more} more waiting)` : ''}`);
+    this.cardUi.cards.forEach((c, i) => {
+      const id = offer[i];
+      for (const o of [c.bg, c.name, c.text, c.level]) o.setVisible(id !== undefined);
+      if (!id) return;
+      const lv = s.cardsPicked.filter((x) => x === id).length;
+      c.name.setText(CARD_TEXT[id].name);
+      c.text.setText(CARD_TEXT[id].text(s));
+      c.level.setText(`Owned ${lv}/${s.settings.cards[id].max}`);
+    });
+    return true;
+  }
+
+  private updateProgress(): void {
+    const s = this.sim;
+    const p = milestoneProgress(s);
+    this.progress.text.setText(`Factory Lv ${factoryLevel(s)}   next card ${formatNumber(p.to)}`);
+    const g = this.progress.bar;
+    g.clear();
+    g.fillStyle(0x2a3140).fillRect(PROG.x, 28, PROG.w, 10);
+    g.fillStyle(0xf2c94c).fillRect(PROG.x, 28, PROG.w * p.frac, 10);
+  }
+
   /** Test panel: swap in a loaded snapshot. Pad objects are rebuilt to match its pads. */
   replaceSim(next: SimState): void {
     for (const r of this.padObjs) r.destroy();
@@ -437,7 +520,9 @@ export class MainScene extends Phaser.Scene {
 
   update(_time: number, deltaMs: number): void {
     const s = this.sim;
-    if (!this.paused) advance(s, deltaMs / 1000);
+    // A card overlay pauses the game until a card is picked.
+    const picking = this.updateCards();
+    if (!this.paused && !picking) advance(s, deltaMs / 1000);
     if (this.stressFill) fillEmpty(s);
     this.playPops();
     this.syncPads();
@@ -448,6 +533,7 @@ export class MainScene extends Phaser.Scene {
 
     this.updateShop();
     this.updateWelcome();
+    this.updateProgress();
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
 
     this.autosaveMs += deltaMs;

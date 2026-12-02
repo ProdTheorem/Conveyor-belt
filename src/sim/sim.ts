@@ -6,6 +6,13 @@ export type Tier = number;
 
 export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
 
+/** The 10 cards (CLAUDE.md §3). Their numbers live in settings.cards. */
+export const CARD_IDS = [
+  'minerRate', 'padHold', 'beltLevel', 'freeMiner', 'vault',
+  'ironValue', 'offlineCap', 'popSkip', 'compactorNeed', 'freePad',
+] as const;
+export type CardId = (typeof CARD_IDS)[number];
+
 export interface Miner {
   slot: number;
   /** 0..1. At 1 the miner holds an item and waits for an empty slot. */
@@ -62,12 +69,18 @@ export interface SimState {
   diamondsSoldRun: number;
   cores: number;
   depth: number;
-  /** Card ids picked (Factory Level = count). Cards arrive in M6. */
+  /** Card ids picked, in order (Factory Level = count). */
   cardsPicked: string[];
-  /** Seeded RNG state for card offers (M6). */
+  /** Seeded RNG state for card offers. */
   rngState: number;
-  /** Card overlays waiting to be shown (M6). */
+  /** Seeded RNG state for the pop-skip card (kept apart so play never changes the offers). */
+  popRngState: number;
+  /** Card overlays waiting to be shown (the current one included). */
   pendingOverlays: number;
+  /** Lifetime-coin milestones crossed so far. */
+  milestonesReached: number;
+  /** The cards on the overlay now showing, or null until it is drawn. */
+  cardOffer: string[] | null;
   /** Offline reward waiting for Collect, or null. */
   pendingOffline: OfflineReward | null;
   gameSpeed: number;
@@ -112,7 +125,10 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     depth: 0,
     cardsPicked: [],
     rngState: seed >>> 0,
+    popRngState: (seed ^ 0x9e3779b9) >>> 0,
     pendingOverlays: 0,
+    milestonesReached: 0,
+    cardOffer: null,
     pendingOffline: null,
     gameSpeed: 1,
     acc: 0,
@@ -134,15 +150,41 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
   return s;
 }
 
-/** Belt slots per second: base × growth^level, capped. */
-export function beltSpeed(s: SimState): number {
-  const st = s.settings;
-  return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, s.levels.beltSpeed), st.beltSpeedCap);
+/** Times card `id` has been picked. */
+export function cardLevel(s: SimState, id: CardId): number {
+  let n = 0;
+  for (const c of s.cardsPicked) if (c === id) n++;
+  return n;
 }
 
-/** Drops per second per miner from upgrades alone, before the supply cap. */
+/** Mulberry32: a 32-bit seeded RNG. Returns a number in [0, 1) and the next state. */
+export function rng(state: number): [number, number] {
+  const next = (state + 0x6d2b79f5) >>> 0;
+  let x = next;
+  x = Math.imul(x ^ (x >>> 15), x | 1);
+  x ^= x + Math.imul(x ^ (x >>> 7), x | 61);
+  return [((x ^ (x >>> 14)) >>> 0) / 4294967296, next];
+}
+
+/** Belt speed level: shop levels plus "belt +1 level" cards. */
+export function beltLevel(s: SimState): number {
+  return s.levels.beltSpeed + cardLevel(s, 'beltLevel') * s.settings.cards.beltLevel.bonus;
+}
+
+/** Belt slots per second at a level: base × growth^level, capped. */
+export function beltSpeedAt(s: SimState, lv: number): number {
+  const st = s.settings;
+  return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, lv), st.beltSpeedCap);
+}
+
+export function beltSpeed(s: SimState): number {
+  return beltSpeedAt(s, beltLevel(s));
+}
+
+/** Drops per second per miner from upgrades and cards, before the supply cap. */
 export function minerRateRaw(s: SimState): number {
-  return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed);
+  const card = 1 + s.settings.cards.minerRate.bonus * cardLevel(s, 'minerRate');
+  return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed) * card;
 }
 
 /** Most drops per second all miners together may make: minerSupplyCap × belt speed. */
@@ -160,9 +202,11 @@ export function minerRate(s: SimState): number {
   return Math.min(minerRateRaw(s), minerRateCap(s));
 }
 
+/** Shop pad hold (capped at padHoldMax) plus the pad hold cards on top. */
 export function padHoldTicks(s: SimState): number {
   const st = s.settings;
-  return Math.min(st.padHoldTicks + st.padHoldStep * s.levels.padHold, st.padHoldMax);
+  const shop = Math.min(st.padHoldTicks + st.padHoldStep * s.levels.padHold, st.padHoldMax);
+  return shop + st.cards.padHold.bonus * cardLevel(s, 'padHold');
 }
 
 export function addMiner(s: SimState): void {
@@ -171,13 +215,35 @@ export function addMiner(s: SimState): void {
 
 export function itemValue(s: SimState, tier: Tier): number {
   const st = s.settings;
-  return st.tierValues[tier] * st.vaultMultiplier * (1 + st.coreBonus * s.cores);
+  const c = st.cards;
+  const vault = st.vaultMultiplier * Math.pow(c.vault.bonus, cardLevel(s, 'vault'));
+  const iron = tier === 0 ? Math.pow(c.ironValue.bonus, cardLevel(s, 'ironValue')) : 1;
+  return st.tierValues[tier] * iron * vault * (1 + st.coreBonus * s.cores);
+}
+
+/** Lifetime coins needed for milestone n (0-based): the listed ones, then ×milestoneGrowth each. */
+export function milestoneAt(s: SimState, n: number): number {
+  const m = s.settings.cards.milestones;
+  if (n < m.length) return m[n];
+  return m[m.length - 1] * Math.pow(s.settings.cards.milestoneGrowth, n - m.length + 1);
+}
+
+/** Queues one card overlay per milestone that lifetime coins have crossed. Returns how many were added. */
+export function checkMilestones(s: SimState): number {
+  let n = 0;
+  while (s.lifetimeCoins >= milestoneAt(s, s.milestonesReached)) {
+    s.milestonesReached++;
+    s.pendingOverlays++;
+    n++;
+  }
+  return n;
 }
 
 function earn(s: SimState, amount: number): void {
   s.coins += amount;
   s.lifetimeCoins += amount;
   s.rateBucket += amount;
+  checkMilestones(s);
 }
 
 function sell(s: SimState, tier: Tier): void {
@@ -216,6 +282,7 @@ function itemEntered(s: SimState, slot: number): void {
  */
 export function pop(s: SimState): number {
   const slots = s.slots;
+  const skip = s.settings.cards.popSkip.bonus * cardLevel(s, 'popSkip');
   let total = 0;
   let merged = true;
   while (merged) {
@@ -224,13 +291,20 @@ export function pop(s: SimState): number {
     while (i >= 2) {
       const t = slots[i];
       if (t !== null && t < s.tierCap && slots[i - 1] === t && slots[i - 2] === t) {
-        slots[i] = t + 1;
+        let out = t + 1;
+        // Pop-skip card: a chance to jump one more tier, within the cap.
+        if (skip > 0 && t + 2 <= s.tierCap) {
+          const [r, next] = rng(s.popRngState);
+          s.popRngState = next;
+          if (r < skip) out = t + 2;
+        }
+        slots[i] = out;
         slots[i - 1] = null;
         slots[i - 2] = null;
         s.moved[i - 1] = false;
         s.moved[i - 2] = false;
         itemEntered(s, i);
-        if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: t + 1 });
+        if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: out });
         total++;
         merged = true;
         i -= 3;
