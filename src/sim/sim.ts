@@ -50,6 +50,8 @@ export interface Levels {
   minerSpeed: number;
   beltSpeed: number;
   padHold: number;
+  /** Deep Drill: +deepDrillRate miner rate per level, no max. */
+  deepDrill: number;
 }
 
 /** Coins and diamonds earned while away, waiting on the welcome-back screen for Collect. */
@@ -79,15 +81,22 @@ export interface SimState {
   coins: number;
   lifetimeCoins: number;
   itemsSold: number;
-  /** Diamonds sold in total (the goal) and since the last Smelt Down. */
+  /**
+   * Diamonds sold on the belt in total (the goal: offline pile diamonds never count) and since the last
+   * Smelt Down (offline diamonds do count here, toward the next Smelt Down).
+   */
   diamondsSold: number;
   diamondsSoldRun: number;
   cores: number;
   depth: number;
   /** Smelt Downs done (each raises the belt cap and sets the next threshold). */
   smelts: number;
-  /** Card ids picked, in order (Factory Level = count). */
+  /** Card ids picked this run, in order. */
   cardsPicked: string[];
+  /** Cards picked in earlier runs: Factory Level = this + cardsPicked.length, kept through Smelt Down. */
+  factoryLevelKept: number;
+  /** Pad slots placed at the last Smelt Down, for "Restore last layout". Null before the first one. */
+  blueprint: number[] | null;
   /** Seeded RNG state for card offers. */
   rngState: number;
   /** Seeded RNG state for the pop-skip card (kept apart so play never changes the offers). */
@@ -126,7 +135,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
   const n = settings.slotCount;
   const s: SimState = {
     settings,
-    levels: { minerSpeed: 0, beltSpeed: 0, padHold: 0 },
+    levels: { minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 },
     slots: new Array(n).fill(null),
     moved: new Array(n).fill(false),
     miners: [],
@@ -143,6 +152,8 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     depth: 0,
     smelts: 0,
     cardsPicked: [],
+    factoryLevelKept: 0,
+    blueprint: null,
     rngState: seed >>> 0,
     popRngState: (seed ^ 0x9e3779b9) >>> 0,
     pendingOverlays: 0,
@@ -190,11 +201,12 @@ export function beltLevel(s: SimState): number {
   return s.levels.beltSpeed + cardLevel(s, 'beltLevel') * s.settings.cards.beltLevel.bonus;
 }
 
-/** Belt speed cap: beltSpeedCap, +beltCapStep per Smelt Down, at most beltCapMax. */
+/** Belt speed cap: beltSpeedCap, +beltCapStep per Smelt Down and +coreBeltCap per Core, at most beltCapMax. */
 export function beltCap(s: SimState): number {
   const st = s.settings;
   const d = st.smeltDown;
-  return Math.min(st.beltSpeedCap + d.beltCapStep * s.smelts, Math.max(st.beltSpeedCap, d.beltCapMax));
+  const raw = st.beltSpeedCap + d.beltCapStep * s.smelts + st.coreBeltCap * s.cores;
+  return Math.min(raw, Math.max(st.beltSpeedCap, d.beltCapMax));
 }
 
 /** Belt slots per second at a level: base × growth^level, capped. */
@@ -203,7 +215,7 @@ export function beltSpeedAt(s: SimState, lv: number): number {
   return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, lv), beltCap(s));
 }
 
-/** Tier miners drop: iron at Depth 0, copper at Depth 1, gold at Depth 2. */
+/** Tier miners drop: iron at Depth 0, copper at Depth 1, gold at Depth 2, emerald at Depth 3. */
 export function minerTier(s: SimState): Tier {
   return Math.min(s.depth, s.settings.tierValues.length - 1);
 }
@@ -212,10 +224,18 @@ export function beltSpeed(s: SimState): number {
   return beltSpeedAt(s, beltLevel(s));
 }
 
-/** Drops per second per miner from upgrades and cards, before the supply cap. */
+/** Miner rate multiplier from everything but Miner speed levels: cards, Cores (+10% each) and Deep Drill (+5% per level). */
+export function minerRateBonus(s: SimState): number {
+  const st = s.settings;
+  const card = 1 + st.cards.minerRate.bonus * cardLevel(s, 'minerRate');
+  const cores = 1 + st.coreMinerRate * s.cores;
+  const drill = 1 + st.deepDrillRate * s.levels.deepDrill;
+  return card * cores * drill;
+}
+
+/** Drops per second per miner from upgrades, cards and Cores, before the supply cap. */
 export function minerRateRaw(s: SimState): number {
-  const card = 1 + s.settings.cards.minerRate.bonus * cardLevel(s, 'minerRate');
-  return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed) * card;
+  return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed) * minerRateBonus(s);
 }
 
 /** Most drops per second all miners together may make: minerSupplyCap × belt speed. */
@@ -248,8 +268,9 @@ export function itemValue(s: SimState, tier: Tier): number {
   const st = s.settings;
   const c = st.cards;
   const vault = st.vaultMultiplier * Math.pow(c.vault.bonus, cardLevel(s, 'vault'));
-  const iron = tier === 0 ? Math.pow(c.ironValue.bonus, cardLevel(s, 'ironValue')) : 1;
-  return st.tierValues[tier] * iron * vault * (1 + st.coreBonus * s.cores);
+  // "Base ore value" card: the tier miners drop at this Depth.
+  const ore = tier === minerTier(s) ? Math.pow(c.ironValue.bonus, cardLevel(s, 'ironValue')) : 1;
+  return st.tierValues[tier] * ore * vault * (1 + st.coreBonus * s.cores);
 }
 
 /** Lifetime coins needed for milestone n (0-based): the listed ones, then ×milestoneGrowth each. */
@@ -293,12 +314,23 @@ export function padAt(s: SimState, slot: number): Pad | undefined {
   return undefined;
 }
 
-/** A pad holds while its timer runs, its item is below the cap, and the slot behind is empty or the same tier. */
+/**
+ * A pad holds while its timer runs, its item is below the cap, and the slot behind is empty or the same tier.
+ * M10: past a same-tier run behind it, the next item must be empty or a lower tier (lower tiers can still merge
+ * up into a third). A higher tier there means the run can never reach three, so the pad lets go: holding it
+ * jammed the belt behind a wall of capped items.
+ */
 function padHolds(s: SimState, pad: Pad, slot: number): boolean {
-  const t = s.slots[slot];
+  const slots = s.slots;
+  const t = slots[slot];
   if (pad.timer <= 0 || t === null || t >= s.tierCap) return false;
-  const behind = slot > 0 ? s.slots[slot - 1] : null;
-  return behind === null || behind === t;
+  for (let j = slot - 1; j >= 0; j--) {
+    const b = slots[j];
+    if (b === null) return true;
+    if (b === t) continue;
+    return j < slot - 1 && b < t;
+  }
+  return true;
 }
 
 /** The Compactor placed on a slot, if any. */

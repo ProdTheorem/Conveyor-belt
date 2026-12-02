@@ -23,6 +23,7 @@ function scenario(rate: number, speed: number, hold: number): SimState {
   const st = defaultSettings();
   st.minerRate = rate;
   st.beltSpeed = speed;
+  st.beltSpeedCap = Math.max(st.beltSpeedCap, speed); // the scenario's speed, not the start cap
   st.padHoldTicks = hold;
   st.padHoldMax = Math.max(st.padHoldMax, hold);
   const s = createState(st);
@@ -67,18 +68,18 @@ describe('M3 shop', () => {
     expect([0, 1, 2].map((n) => costAt(s, 'tierUnlock', n))).toEqual([200, 4000, 50000]);
   });
 
-  it('upgrades change the sim: miner rate ×1.15, belt ×1.2 capped at 20, pad hold +8 up to 64', () => {
+  it('upgrades change the sim: miner rate ×1.15, belt ×1.2 up to its cap, pad hold +8 up to its max', () => {
     const s = createState(defaultSettings());
     s.coins = 1e15;
-    buy(s, 'minerSpeed', 1);
-    expect(minerRate(s)).toBeCloseTo(1.15, 9);
     buy(s, 'beltSpeed', 1);
     expect(beltSpeed(s)).toBeCloseTo(2.4, 9);
+    buy(s, 'minerSpeed', 1); // under the supply cap now that the belt is faster
+    expect(minerRate(s)).toBeCloseTo(1.15, 9);
     buy(s, 'beltSpeed', 'max');
-    expect(beltSpeed(s)).toBe(20);
+    expect(beltSpeed(s)).toBe(s.settings.beltSpeedCap);
     expect(isMaxed(s, 'beltSpeed')).toBe(true);
     buy(s, 'padHold', 'max');
-    expect(padHoldTicks(s)).toBe(64);
+    expect(padHoldTicks(s)).toBe(s.settings.padHoldMax);
     buy(s, 'tierUnlock', 'max');
     expect(s.tierCap).toBe(4);
     expect(buy(s, 'tierUnlock', 1)).toBe(0);
@@ -145,8 +146,7 @@ describe('M3 shop', () => {
     const st = defaultSettings();
     const s = createState(st);
     s.coins = 1e15;
-    buy(s, 'miners', 'max');
-    buy(s, 'beltSpeed', 'bulk'); // 10 levels: 12.4 slots/s
+    for (let k = 0; k < 3; k++) buy(s, 'beltSpeed', 1); // 3.46 slots/s, below the cap; 1 miner may drop 1.73/s
     buy(s, 'minerSpeed', 'max');
     expect(s.levels.minerSpeed).toBeGreaterThan(0);
     expect(isMaxed(s, 'minerSpeed')).toBe(true);

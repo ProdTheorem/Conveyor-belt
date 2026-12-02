@@ -1,6 +1,7 @@
 // Smelt Down prestige (CLAUDE.md §3). Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { beltCap, createState, minerTier } from './sim';
+import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt } from './sim';
+import { buy, isMaxed } from './shop';
 
 /**
  * Diamonds this run needed for the next Smelt Down: the listed thresholds in order (1,000, 20,000, 100,000),
@@ -39,7 +40,8 @@ function keptTierCap(s: SimState, depth: number): number {
 
 /**
  * Smelt Down: resets coins, upgrades, pads, Compactors, cards, card milestones and the belt.
- * Keeps diamonds sold (total), tier unlocks up to the new Depth, the RNG streams and game speed.
+ * Keeps diamonds sold (total), tier unlocks up to the new Depth, Factory Level, the RNG streams and game speed.
+ * Saves the placed pad slots as the blueprint for "Restore last layout".
  * Grants Cores, +beltCapStep belt cap (up to beltCapMax) and +1 Depth (up to depthMax).
  * Refused (returns false) below the threshold.
  */
@@ -58,6 +60,41 @@ export function smeltDown(s: SimState): boolean {
   fresh.depth = depth;
   fresh.tierCap = keptTierCap(s, depth);
   fresh.pendingOffline = s.pendingOffline;
+  fresh.factoryLevelKept = s.factoryLevelKept + s.cardsPicked.length;
+  fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
   Object.assign(s, fresh);
   return true;
+}
+
+/** A blueprint slot is blocked when another machine (a Compactor) sits there now. */
+export function blueprintBlocked(s: SimState, slot: number): boolean {
+  return compactorAt(s, slot) !== undefined;
+}
+
+/** Blueprint slots that don't hold a pad yet. */
+export function blueprintMissing(s: SimState): number[] {
+  if (!s.blueprint) return [];
+  return s.blueprint.filter((slot) => !s.pads.some((p) => p.slot === slot));
+}
+
+/**
+ * "Restore last layout": re-places pads on the blueprint's slots, bottom slot first. Uses pads in the tray,
+ * then buys more at the normal price. Skips blocked slots (another machine is there). Stops when it can't
+ * afford a pad or owns the most pads. Returns the slots it placed a pad on.
+ */
+export function restoreBlueprint(s: SimState): number[] {
+  const placed: number[] = [];
+  const want = [...blueprintMissing(s)].sort((a, b) => b - a);
+  for (const slot of want) {
+    if (blueprintBlocked(s, slot)) continue;
+    let i = s.pads.findIndex((p) => p.slot === null);
+    if (i < 0) {
+      if (isMaxed(s, 'pads') || buy(s, 'pads', 1) === 0) break;
+      i = s.pads.length - 1;
+    }
+    if (!canPlacePad(s, i, slot)) continue;
+    placePad(s, i, slot);
+    placed.push(slot);
+  }
+  return placed;
 }

@@ -26,8 +26,12 @@ function fresh(seed = 7): SimState {
   return createState(defaultSettings(), seed);
 }
 
-/** 1 miner, no pads used: all iron. */
-const plain = () => fresh();
+/** 1 miner, no pads used: all iron. The belt is a few levels up, so the miner is under the supply cap. */
+function plain(): SimState {
+  const s = fresh();
+  s.levels.beltSpeed = 5;
+  return s;
+}
 
 /** 6 miners, `pads` pads on the bottom slots, gold unlocked: pads do the merging. */
 function padded(pads = 2, beltLevels = 0): SimState {
@@ -49,8 +53,23 @@ function padded(pads = 2, beltLevels = 0): SimState {
 const SCENARIOS: Record<CardId, { build: () => SimState; after?: (s: SimState) => void; measure?: (s: SimState) => number }> = {
   // 1 miner at 1 drop/s, under the supply cap: +25% drops.
   minerRate: { build: plain },
-  // Belt at 10 slots/s, 3 pads, hold 8: too short for the third pad to merge copper. +8 ticks lets it.
-  padHold: { build: () => padded(3, 9) },
+  // 2 miners, belt at 10 slots/s (cap raised for the scenario), 3 pads, hold 8: the pads let some items go
+  // before a third arrives. +8 ticks catches more of them.
+  padHold: {
+    build: () => {
+      const s = fresh();
+      s.settings.beltSpeedCap = 20;
+      s.coins = 1e9;
+      buy(s, 'miners');
+      while (s.pads.length < 3) buy(s, 'pads');
+      buy(s, 'tierUnlock');
+      for (let k = 0; k < 9; k++) buy(s, 'beltSpeed');
+      buy(s, 'minerSpeed', 'max');
+      for (let i = 0; i < 3; i++) placePad(s, i, 22 - i);
+      s.coins = 0;
+      return s;
+    },
+  },
   // 6 miners flood a slow belt (blocked): +1 belt level lifts throughput.
   beltLevel: { build: () => { const s = padded(0); s.coins = 0; return s; } },
   freeMiner: { build: plain },
@@ -97,14 +116,14 @@ describe('M6 cards', () => {
     expect(s.pendingOverlays).toBe(0);
     expect(currentOffer(s)).toBeNull();
     expect(s.cardsPicked).toHaveLength(2);
-    // Next milestone at 10K, then ×10 past 1M.
+    // Next milestone at 10K, then ×3 past 1M (M10: milestoneGrowth 3).
     s.settings.debug.addCoins = 5000;
     addDebugCoins(s);
     expect(s.pendingOverlays).toBe(1);
     s.lifetimeCoins = 9.9e6;
     s.settings.debug.addCoins = 2e5;
-    addDebugCoins(s); // crosses 100K, 1M, 10M
-    expect(s.pendingOverlays).toBe(4);
+    addDebugCoins(s); // crosses 100K, 1M, 3M, 9M
+    expect(s.pendingOverlays).toBe(5);
   });
 
   it('(T) maxed cards are never offered', () => {

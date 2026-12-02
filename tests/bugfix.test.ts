@@ -15,6 +15,7 @@ describe('time is not lost while the game is open', () => {
   it('a 30 s stall runs every tick (not just the 200 per frame)', () => {
     const st = defaultSettings();
     st.beltSpeed = 20; // 600 ticks in 30 s, past the 200-per-frame cap
+    st.beltSpeedCap = 20;
     const a = createState(st, 7);
     const b = createState(structuredClone(st), 7);
     for (let k = 0; k < 3000; k++) advance(a, 0.01); // smooth frames
@@ -60,9 +61,10 @@ describe('miners', () => {
 
   it('the shop says when another miner adds no drops', () => {
     const s = createState(defaultSettings(), 7);
-    expect(supplyFull(s)).toBe(false); // 1 miner: 1.0 of 1.6 drops/s
     s.coins = 1e6;
-    buy(s, 'miners', 1); // 2 miners want 2.0, the belt allows 1.6
+    buy(s, 'beltSpeed', 1);
+    expect(supplyFull(s)).toBe(false); // 1 miner: 1.0 of 1.2 drops/s (belt 2.4 × 0.5)
+    buy(s, 'miners', 1); // 2 miners want 2.0, the belt allows 1.2
     expect(supplyFull(s)).toBe(true);
     expect(describeUpgrade(s, 'miners')).toContain('supply full: buy belt speed');
   });
