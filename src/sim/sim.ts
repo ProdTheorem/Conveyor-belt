@@ -1,5 +1,6 @@
 // Pure simulation. Never import Phaser here.
 import type { Settings } from './settings';
+import { buy, costAt, isMaxed, level } from './shop';
 
 /** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond, 5 Prism, 6 Starstone. */
 export type Tier = number;
@@ -101,6 +102,39 @@ export interface Levels {
   deepDrill: number;
 }
 
+/** One tier an order wants (M16): `need` items, `have` delivered so far. */
+export interface OrderPart {
+  tier: Tier;
+  need: number;
+  have: number;
+}
+
+/**
+ * An order card beside the Vault (M16): a tier mix. Items arriving at the Vault fill open orders first (instead
+ * of selling); a filled order pays orders.payout × those items' value plus seals.perOrder Seals.
+ */
+export interface Order {
+  parts: OrderPart[];
+  /** Game time an item last went into it (or it was made): auto-reroll waits orders.staleSeconds from here. */
+  lastFillAt: number;
+}
+
+/** An item went into order `index`; `done` when it filled the order (which then paid `coins`). For drawing only. */
+export interface OrderEvent {
+  index: number;
+  tier: Tier;
+  done: boolean;
+  coins: number;
+}
+
+/** Seal upgrade levels (M16). Kept through Smelt Down, like the Seals. */
+export interface SealLevels {
+  padMax: number;
+  padHold: number;
+  orderSlot: number;
+  minerRate: number;
+}
+
 /** Coins and diamonds earned while away, waiting on the welcome-back screen for Collect. */
 export interface OfflineReward {
   coins: number;
@@ -176,6 +210,26 @@ export interface SimState {
   nuggetRngState: number;
   /** Nuggets landed, clicked and sold since the game was opened, for tests and the readout. Not saved. */
   nuggetStats: { landed: number; clicked: number; sold: number };
+  /** Orders (M16): the open order cards, in slot order. Empty until orders open. */
+  orders: Order[];
+  /** Seeded RNG for orders (apart from the card RNG, so orders never change the offers). */
+  orderRngState: number;
+  /** Order the next arriving item tries first: items go round the orders, so none starves behind another. */
+  orderCursor: number;
+  /** Seals (M16): earned per filled order, kept through Smelt Down. */
+  seals: number;
+  sealLevels: SealLevels;
+  /** Foreman (M16 Seal upgrade): auto-buys pad hold; `autoReroll` is its switch for stale orders (off by default). */
+  foreman: boolean;
+  autoReroll: boolean;
+  /** Items per second arriving at the Vault, per tier (smoothed over orders.rateSeconds): sizes new orders. */
+  arrivalRates: number[];
+  /** Items per tier arrived in the current game second. */
+  arrivalBucket: number[];
+  /** Orders filled and rerolled (and the coins rerolls cost) since the game was opened. Not saved. */
+  orderStats: { filled: number; rerolled: number; rerollCoins: number; paid: number };
+  /** Items into orders since the game last drained them (capped at maxPopEvents). Not saved. */
+  orderEvents: OrderEvent[];
   /** Onboarding guide step (M15): 0..GUIDE_STEPS-1 while it shows, GUIDE_STEPS once done or skipped. */
   guideStep: number;
   /** Seeded RNG state for card offers. */
@@ -252,6 +306,17 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     nuggetRngState: (seed ^ 0x6a09e667) >>> 0,
     nuggetStats: { landed: 0, clicked: 0, sold: 0 },
     guideStep: 0,
+    orders: [],
+    orderRngState: (seed ^ 0x3c6ef372) >>> 0,
+    orderCursor: 0,
+    seals: 0,
+    sealLevels: { padMax: 0, padHold: 0, orderSlot: 0, minerRate: 0 },
+    foreman: false,
+    autoReroll: false,
+    arrivalRates: new Array(settings.tierValues.length).fill(0),
+    arrivalBucket: new Array(settings.tierValues.length).fill(0),
+    orderEvents: [],
+    orderStats: { filled: 0, rerolled: 0, rerollCoins: 0, paid: 0 },
     rngState: seed >>> 0,
     popRngState: (seed ^ 0x9e3779b9) >>> 0,
     pendingOverlays: 0,
@@ -383,7 +448,8 @@ export function minerRateBonus(s: SimState): number {
   const card = 1 + st.cards.minerRate.bonus * cardLevel(s, 'minerRate');
   const cores = 1 + st.coreMinerRate * s.cores;
   const drill = 1 + st.deepDrillRate * s.levels.deepDrill;
-  return card * cores * drill;
+  const seal = 1 + st.seals.minerRate.bonus * s.sealLevels.minerRate;
+  return card * cores * drill * seal;
 }
 
 /** Drops per second per miner from upgrades, cards and Cores, before the supply cap. */
@@ -425,7 +491,7 @@ export function hasCharm(s: SimState, id: CharmId): boolean {
 export function padHoldTicks(s: SimState): number {
   const st = s.settings;
   const shop = Math.min(st.padHoldTicks + st.padHoldStep * s.levels.padHold, st.padHoldMax);
-  return shop + st.cards.padHold.bonus * cardLevel(s, 'padHold');
+  return shop + st.cards.padHold.bonus * cardLevel(s, 'padHold') + st.seals.padHold.bonus * s.sealLevels.padHold;
 }
 
 export function addMiner(s: SimState): void {
@@ -475,9 +541,13 @@ function earn(s: SimState, amount: number): void {
 }
 
 function sell(s: SimState, tier: Tier): void {
-  earn(s, itemValue(s, tier));
   s.itemsSold++;
-  if (s.saleEvents.length < s.settings.maxPopEvents) s.saleEvents.push(tier);
+  s.arrivalBucket[tier]++;
+  // Orders (M16): an arriving item fills the first open order that still wants its tier, instead of selling.
+  if (!fillOrder(s, tier)) {
+    earn(s, itemValue(s, tier));
+    if (s.saleEvents.length < s.settings.maxPopEvents) s.saleEvents.push(tier);
+  }
   const n = diamondWorth(s, tier);
   if (n > 0) {
     const before = s.diamondsSold;
@@ -759,6 +829,7 @@ export function tick(s: SimState): void {
     if (s.blockedHistory.length > win) s.blockedHistory.shift();
     s.diamondHistory.push(s.diamondBucket);
     if (s.diamondHistory.length > win) s.diamondHistory.shift();
+    updateArrivals(s);
     s.diamondBucket = 0;
     s.rateBucket = 0;
     s.blockedBucket = 0;
@@ -768,6 +839,182 @@ export function tick(s: SimState): void {
 
   // 5. Geode Nugget (M15): runs on game time, after the clock, so a nugget is never seen past its 10 s.
   updateNugget(s);
+
+  // 6. Orders and the Foreman (M16).
+  updateOrders(s);
+}
+
+// ---- Orders and Seals (M16) ----
+
+/**
+ * Orders open once this run (or any earlier one) has earned orders.unlockCoins lifetime coins, and the run has
+ * gone orders.rateSeconds, so new orders are sized from measured arrivals (not raw ore the pads will merge away).
+ */
+export function ordersOpen(s: SimState): boolean {
+  const o = s.settings.orders;
+  return o.enabled && s.time >= o.rateSeconds && (s.smelts > 0 || s.lifetimeCoins >= o.unlockCoins);
+}
+
+/** Order cards: orders.slots plus the Seal upgrade. */
+export function orderSlots(s: SimState): number {
+  return s.settings.orders.slots + s.settings.seals.orderSlot.bonus * s.sealLevels.orderSlot;
+}
+
+/** Most pads you can own: padsMax plus the Seal upgrade. */
+export function padsMax(s: SimState): number {
+  return s.settings.padsMax + s.settings.seals.padMax.bonus * s.sealLevels.padMax;
+}
+
+/** Coins a filled order pays: orders.payout × the value of every item it wants (at today's values). */
+export function orderPayout(s: SimState, o: Order): number {
+  let v = 0;
+  for (const p of o.parts) v += p.need * itemValue(s, p.tier);
+  return s.settings.orders.payout * v;
+}
+
+/** True when every part of the order is delivered. */
+export function orderDone(o: Order): boolean {
+  return o.parts.every((p) => p.have >= p.need);
+}
+
+/** Smooths last second's arrivals per tier into arrivalRates (an average over about orders.rateSeconds). */
+function updateArrivals(s: SimState): void {
+  const a = 1 / Math.max(1, s.settings.orders.rateSeconds);
+  for (let t = 0; t < s.arrivalRates.length; t++) {
+    s.arrivalRates[t] += (s.arrivalBucket[t] - s.arrivalRates[t]) * a;
+    s.arrivalBucket[t] = 0;
+  }
+}
+
+/**
+ * A new order (seeded): 1 or 2 tiers (twoTierChance) from the Depth ore tier up to the unlocked cap, out of the
+ * tiers that arrive often enough: at least orders.minArrivals per orders.staleSeconds per open order, so an order
+ * that wants them is never left stale by chance; if none does, the one that arrives most. Each part asks for its
+ * tier's arrival rate × a duration between minSeconds and maxSeconds × share (at least 1); before anything
+ * arrives, the miners' ore at their drop rate.
+ */
+export function makeOrder(s: SimState): Order {
+  const o = s.settings.orders;
+  const draw = () => {
+    const [r, next] = rng(s.orderRngState);
+    s.orderRngState = next;
+    return r;
+  };
+  const tiers = orderTiers(s);
+  // Nothing arrives yet (a new run): the miners' ore at their drop rate.
+  const rate = (t: Tier) => (s.arrivalRates[t] > 0 ? s.arrivalRates[t] : minerRate(s) * Math.max(1, s.miners.length));
+  const k = tiers.length >= 2 && draw() < o.twoTierChance ? 2 : 1;
+  const picked: Tier[] = [];
+  for (let n = 0; n < k; n++) {
+    const pool = tiers.filter((t) => !picked.includes(t));
+    picked.push(pool[Math.floor(draw() * pool.length)]);
+  }
+  picked.sort((a, b) => a - b);
+  const seconds = o.minSeconds + draw() * (o.maxSeconds - o.minSeconds);
+  return {
+    parts: picked.map((tier) => ({ tier, need: Math.max(1, Math.round(rate(tier) * seconds * o.share)), have: 0 })),
+    lastFillAt: s.time,
+  };
+}
+
+/** Arrivals per second a tier needs to go in an order: minArrivals per staleSeconds for each open order. */
+function enoughArrivals(s: SimState): number {
+  const o = s.settings.orders;
+  return (o.minArrivals * orderSlots(s)) / o.staleSeconds;
+}
+
+/**
+ * Tiers a new order may ask for: those from the Depth ore tier up to the cap arriving at least enoughArrivals;
+ * if none does, the one that arrives most (the ore tier before anything arrives).
+ */
+export function orderTiers(s: SimState): Tier[] {
+  const out: Tier[] = [];
+  const lo = minerTier(s);
+  const hi = Math.min(s.tierCap, s.arrivalRates.length - 1);
+  let best = lo;
+  for (let t = lo; t <= hi; t++) {
+    if (s.arrivalRates[t] >= enoughArrivals(s)) out.push(t);
+    if (s.arrivalRates[t] > s.arrivalRates[best]) best = t;
+  }
+  return out.length > 0 ? out : [best];
+}
+
+/**
+ * A stale order the Foreman would reroll: nothing went in for orders.staleSeconds and a tier it still wants has
+ * stopped arriving: under orders.deadShare of what a new order needs, and not one a new order would ask for.
+ * An order whose tiers still arrive is only unlucky (a new order would be no better), so it waits; the margin
+ * keeps a tier near the line from rerolling orders back and forth.
+ */
+export function orderStale(s: SimState, i: number): boolean {
+  const o = s.orders[i];
+  if (!o || s.time - o.lastFillAt < s.settings.orders.staleSeconds) return false;
+  const tiers = orderTiers(s);
+  const dead = enoughArrivals(s) * s.settings.orders.deadShare;
+  return o.parts.some((p) => p.have < p.need && !tiers.includes(p.tier) && s.arrivalRates[p.tier] < dead);
+}
+
+/** Fills the order cards up to orderSlots once orders are open. */
+export function ensureOrders(s: SimState): void {
+  if (!ordersOpen(s)) return;
+  while (s.orders.length < orderSlots(s)) s.orders.push(makeOrder(s));
+}
+
+/**
+ * An arriving item goes into an open order that still wants its tier: the first such order from orderCursor on,
+ * and the cursor moves past it. So items take turns between orders and each wanted order keeps filling (a
+ * stale order is one whose tiers stopped arriving, not one starved by the orders before it).
+ * Returns false if no order wants it.
+ */
+function fillOrder(s: SimState, tier: Tier): boolean {
+  if (!ordersOpen(s)) return false;
+  const n = s.orders.length;
+  for (let k = 0; k < n; k++) {
+    const i = (s.orderCursor + k) % n;
+    const o = s.orders[i];
+    const part = o.parts.find((p) => p.tier === tier && p.have < p.need);
+    if (!part) continue;
+    part.have++;
+    o.lastFillAt = s.time;
+    let coins = 0;
+    const done = orderDone(o);
+    if (done) {
+      coins = orderPayout(s, o);
+      earn(s, coins);
+      s.seals += s.settings.seals.perOrder;
+      s.orderStats.filled++;
+      s.orderStats.paid += coins;
+      s.orders[i] = makeOrder(s);
+    }
+    s.orderCursor = (i + 1) % n;
+    if (s.orderEvents.length < s.settings.maxPopEvents) s.orderEvents.push({ index: i, tier, done, coins });
+    return true;
+  }
+  return false;
+}
+
+/** Coins a reroll costs now: orders.rerollCost × current coins. */
+export function rerollCost(s: SimState): number {
+  return s.settings.orders.rerollCost * s.coins;
+}
+
+/** Swaps order `i` for a new one, paying rerollCost. Items already in it are lost. */
+export function rerollOrder(s: SimState, i: number): boolean {
+  if (i < 0 || i >= s.orders.length) return false;
+  const cost = rerollCost(s);
+  s.coins = Math.max(0, s.coins - cost);
+  s.orderStats.rerolled++;
+  s.orderStats.rerollCoins += cost;
+  s.orders[i] = makeOrder(s);
+  return true;
+}
+
+/** Each tick: open order cards, the Foreman's auto-reroll of stale orders, and its pad hold buying. */
+function updateOrders(s: SimState): void {
+  ensureOrders(s);
+  if (!s.foreman) return;
+  if (s.autoReroll) for (let i = 0; i < s.orders.length; i++) if (orderStale(s, i)) rerollOrder(s, i);
+  // Auto-buys the cheapest pad hold level (one level) whenever it can afford it.
+  if (!isMaxed(s, 'padHold') && costAt(s, 'padHold', level(s, 'padHold')) <= s.coins) buy(s, 'padHold', 1);
 }
 
 /** Next nugget: intervalSeconds ± intervalJitter (seeded) from now. */

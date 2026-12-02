@@ -1,6 +1,6 @@
 // Cards (CLAUDE.md §3): milestone overlays, seeded pick-1-of-3 offers. Pure simulation: never import Phaser here.
 import type { CardId, SimState } from './sim';
-import { CARD_IDS, addMiner, newPad, beltCap, beltSpeed, cardLevel, milestoneAt, rng } from './sim';
+import { CARD_IDS, addMiner, newPad, beltCap, beltSpeed, cardLevel, milestoneAt, rng, padsMax } from './sim';
 import { offlineCapHours, factoryLevel } from './offline';
 
 export { factoryLevel };
@@ -27,7 +27,7 @@ export function cardMaxed(s: SimState, id: CardId): boolean {
   switch (id) {
     case 'beltLevel': return beltSpeed(s) >= beltCap(s);
     case 'freeMiner': return s.miners.length >= st.minerCountMax;
-    case 'freePad': return s.pads.length >= st.padsMax;
+    case 'freePad': return s.pads.length >= padsMax(s);
     case 'offlineCap': return offlineCapHours(s) >= st.offline.capHoursMax;
     default: return false;
   }
@@ -69,7 +69,7 @@ export function applyCard(s: SimState, id: CardId): void {
   if (id === 'freeMiner') {
     for (let k = 0; k < c.freeMiner.bonus && s.miners.length < s.settings.minerCountMax; k++) addMiner(s);
   } else if (id === 'freePad') {
-    for (let k = 0; k < c.freePad.bonus && s.pads.length < s.settings.padsMax; k++) s.pads.push(newPad());
+    for (let k = 0; k < c.freePad.bonus && s.pads.length < padsMax(s); k++) s.pads.push(newPad());
   }
 }
 

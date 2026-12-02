@@ -5,8 +5,9 @@ import type { CardId, CharmId, SimState, VeinId } from './sim';
 import {
   createState, tick, placePad, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
   minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, padHoldTicks, diamondsPerSecond, minersBlocked,
-  removePad, isRock, addMiner, beltCap, newPad, compactorOutput, setCharm,
+  removePad, isRock, addMiner, beltCap, newPad, compactorOutput, setCharm, rerollOrder, orderStale,
 } from './sim';
+import { SealUpgradeId, buySeal, sealCost, sealMaxed } from './seals';
 import { pickVein, veinRocks } from './veins';
 import { UpgradeId, buy, costAt, isMaxed, level } from './shop';
 import { currentOffer, pickCard } from './cards';
@@ -22,6 +23,8 @@ export interface BotOptions {
   decisionSeconds: number;
   /** Give up after this many days. */
   maxDays: number;
+  /** M16: play with orders (they fill on their own; the bot rerolls stale ones and spends Seals). */
+  orders: boolean;
 }
 
 export const BOT_DEFAULTS: BotOptions = {
@@ -30,6 +33,7 @@ export const BOT_DEFAULTS: BotOptions = {
   offlineShare: 0.7,
   decisionSeconds: 10,
   maxDays: 40,
+  orders: true,
 };
 
 /** A purchase or choice the bot made for the first time. `t` is seconds since the start (play and away). */
@@ -46,6 +50,8 @@ export interface BotResult {
   /** One line per Smelt Down and per day, for reading a run. */
   log: string[];
   state: SimState;
+  /** Coins earned in total (every run, offline pay included). */
+  coinsEarned: number;
 }
 
 const DAY = 86400;
@@ -66,7 +72,8 @@ const layoutCache = new Map<string, number[]>();
 
 /** Coins earned in the benchmark with pads on `layout`, on this run's rocks and Depth. */
 export function layoutScore(s: SimState, layout: number[]): number {
-  const b = createState(s.settings, 1);
+  // M16: no orders in the benchmark: they pay in bursts, which would make a short measure noisy.
+  const b = createState({ ...s.settings, orders: { ...s.settings.orders, enabled: false } }, 1);
   b.rocks = [...s.rocks];
   b.depth = s.depth;
   // Up to diamond: the economy the layout serves. Prism and Starstone (M14) only add coins on top.
@@ -108,10 +115,13 @@ export function botPadLayout(s: SimState): number[] {
 
 /** Compactor slots: the next free slots above the pads, one slot apart (they were 16 and 14 on an open belt). */
 function compactorSlots(s: SimState): number[] {
-  const pads = new Set(botPadLayout(s));
+  const layout = botPadLayout(s);
+  const top = Math.min(...layout);
   const out: number[] = [];
   for (const i of openSlots(s)) {
-    if (pads.has(i) || (out.length > 0 && out[out.length - 1] - i < 2)) continue;
+    // Above the pads only: a Compactor below them (a free slot the layout skipped) sends its output straight to
+    // the Vault, unmerged.
+    if (i >= top || (out.length > 0 && out[out.length - 1] - i < 2)) continue;
     out.push(i);
     if (out.length === 2) break;
   }
@@ -143,6 +153,14 @@ const CARD_PRIORITY: CardId[] = [
 const CHARM_PRIORITY: CharmId[] = ['padPops'];
 
 /**
+ * Seal upgrades (M16) the bot buys, cheapest first. More order slots and miner rate pay most; the Foreman then
+ * rerolls stale orders for it. Pad max is left out: the bot places BOT_PADS pads, fewer than padsMax.
+ */
+const BOT_REROLL_WAIT = 5;
+
+const SEAL_WANT: SealUpgradeId[] = ['orderSlot', 'minerRate', 'padHold'];
+
+/**
  * Upgrades the bot considers, with a weight on their price (lower = bought sooner). Tier unlocks up to diamond
  * open new merges and are bought early; Prism and Starstone (M14) only add value to diamonds, so they weigh 1.
  */
@@ -163,6 +181,15 @@ function compactorsMakeDiamonds(s: SimState): boolean {
   return compactorTiers(s).includes(tier) && compactorOutput(s, tier) >= s.settings.diamondTier;
 }
 
+/**
+ * The bot runs Compactors from Depth 1 on. At Depth 0 they absorb the iron the pads merge, breaking up the runs:
+ * on seed 1's rocks, diamonds/s fell from 0.055 to 0 with two iron Compactors (M16 check), and the first
+ * Smelt Down came only from a lucky offline diamond average.
+ */
+function useCompactors(s: SimState): boolean {
+  return s.depth > 0 && compactorTiers(s).includes(minerTier(s));
+}
+
 function useful(s: SimState, id: UpgradeId): boolean {
   if (isMaxed(s, id)) return false;
   switch (id) {
@@ -170,7 +197,7 @@ function useful(s: SimState, id: UpgradeId): boolean {
     case 'miners': return true;
     case 'pads': return s.pads.length < BOT_PADS;
     case 'deepDrill': return minerRateRaw(s) < minerRateCap(s) - 1e-9;
-    case 'compactors': return compactorTiers(s).includes(minerTier(s));
+    case 'compactors': return useCompactors(s);
     // Prism and Starstone (M14): a pad then holds diamonds for a merge, and diamonds a Compactor emits mid-belt
     // queue up behind it (at Depth 2, gold → diamond, diamonds/s fell from 0.92 to 0.44). So the bot skips them
     // while its Compactors make diamonds.
@@ -181,7 +208,9 @@ function useful(s: SimState, id: UpgradeId): boolean {
 
 export function runBot(settings: Settings, options: Partial<BotOptions> = {}): BotResult {
   const o = { ...BOT_DEFAULTS, ...options };
-  const s = createState(settings, o.seed);
+  const st = o.orders ? settings : { ...settings, orders: { ...settings.orders, enabled: false } };
+  const s = createState(st, o.seed);
+  let coinsEarned = 0;
   const events: BotEvent[] = [];
   const seen = new Set<string>();
   const log: string[] = [];
@@ -206,7 +235,7 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
     });
     const compSlots = compactorSlots(s);
     const tier = minerTier(s);
-    const ok = compactorTiers(s).includes(tier);
+    const ok = useCompactors(s);
     s.compactors.forEach((c, i) => {
       if (!ok) {
         if (c.slot !== null) removeCompactor(s, i);
@@ -232,6 +261,7 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
       note(`card:${best}`);
     }
     if (canSmelt(s)) {
+      coinsEarned += s.lifetimeCoins;
       smeltDown(s);
       note(`smelt:${s.smelts}`);
       const vein = chooseVein(s);
@@ -241,6 +271,17 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
       log.push(`day ${(t / DAY).toFixed(2)}: Smelt Down ${s.smelts} (Depth ${s.depth}, Cores ${s.cores}), diamonds ${Math.floor(s.diamondsSold)}` +
         `, vein ${vein} rocks ${s.rocks.join(',')}`);
     }
+    // Orders (M16): spend Seals, cheapest wanted upgrade first. The bot rerolls a stale order only once it has
+    // waited BOT_REROLL_WAIT × staleSeconds (a reroll costs 5% of coins), and leaves the Foreman's switch off.
+    for (let guard = 0; guard < 100; guard++) {
+      const want = SEAL_WANT.filter((id) => !sealMaxed(s, id)).sort((a, b) => sealCost(s, a) - sealCost(s, b))[0];
+      if (!want || !buySeal(s, want)) break;
+      note(`seal:${want}`);
+    }
+    const wait = BOT_REROLL_WAIT * s.settings.orders.staleSeconds;
+    s.orders.forEach((ord, i) => {
+      if (orderStale(s, i) && s.time - ord.lastFillAt >= wait && rerollOrder(s, i)) note('reroll');
+    });
     if (blueprintMissing(s).length > 0 && restoreBlueprint(s).length > 0) note('blueprint');
     // Buy the cheapest useful upgrade (weighted) while it is affordable.
     for (let guard = 0; guard < 1000; guard++) {
@@ -276,7 +317,7 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
 
   while (s.diamondsSold < goal && t < o.maxDays * DAY) {
     const sessionEnd = t + sessionLen;
-    while (t < sessionEnd && s.diamondsSold < goal) {
+    while (t < sessionEnd && t < o.maxDays * DAY && s.diamondsSold < goal) {
       decide();
       const before = s.time;
       play(o.decisionSeconds);
@@ -295,5 +336,6 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
     t += awayLen;
   }
 
-  return { reached: s.diamondsSold >= goal, days: t / DAY, events, log, state: s };
+  coinsEarned += s.lifetimeCoins;
+  return { reached: s.diamondsSold >= goal, days: t / DAY, events, log, state: s, coinsEarned };
 }

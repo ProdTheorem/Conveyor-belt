@@ -41,7 +41,7 @@ function keptTierCap(s: SimState, depth: number): number {
 /**
  * Smelt Down: resets coins, upgrades, pads, Compactors, cards, card milestones and the belt.
  * Keeps diamonds sold (total), tier unlocks up to the new Depth, Factory Level, the RNG streams, game speed,
- * and (M15) the Crystal Charms with their open slots.
+ * (M15) the Crystal Charms with their open slots, and (M16) Seals, Seal upgrades and the Foreman.
  * Saves the placed pad slots as the blueprint for "Restore last layout".
  * Grants Cores, +beltCapStep belt cap (up to beltCapMax) and +1 Depth (up to depthMax).
  * Refused (returns false) below the threshold.
@@ -73,6 +73,13 @@ export function smeltDown(s: SimState): boolean {
   fresh.nuggetStats = s.nuggetStats;
   fresh.nuggetRngState = s.nuggetRngState;
   scheduleNugget(fresh);
+  // M16: Seals, Seal upgrades and the Foreman with its switch are kept; orders start fresh (made from the new
+  // run's ore once orders open, which they are at once after a first Smelt Down).
+  fresh.seals = s.seals;
+  fresh.sealLevels = { ...s.sealLevels };
+  fresh.foreman = s.foreman;
+  fresh.autoReroll = s.autoReroll;
+  fresh.orderRngState = s.orderRngState;
   fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
   // M13: a new run gets a new rock seed; its rocks come with the vein the player picks next.
   fresh.rockSeed = nextRockSeed(s.rockSeed);
