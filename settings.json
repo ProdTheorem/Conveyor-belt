@@ -77,6 +77,20 @@
     "sparkSpeed": 140,
     "sparkLifeMs": 350
   },
+  "diamondMoment": {
+    "thresholds": [1000, 10000, 100000, 1000000],
+    "slowMoMs": 1200,
+    "slowMoScale": 0.25,
+    "ringRadius": 420,
+    "ringWidth": 6,
+    "semitones": 5
+  },
+  "heap": {
+    "nuggetsPerHour": 6,
+    "minNuggets": 3,
+    "maxNuggets": 60,
+    "sweepMs": 500
+  },
   "debug": {
     "gameSpeeds": [1, 10, 100],
     "addCoins": 1000,

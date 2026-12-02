@@ -44,7 +44,7 @@ function oneMiner(): { s: SimState; measured: number } {
 describe('M5 save + offline', () => {
   it('(T) save → load → save gives identical JSON, apart from savedAt', () => {
     const s = busy();
-    const prefs = { volume: 0.6, muted: true };
+    const prefs = { volume: 0.6, muted: true, reduceMotion: true };
     const a = saveJson(s, prefs, T0);
     const { state, prefs: p2, reward } = loadGame(defaultSettings(), a, T0 + 30_000);
     expect(reward).toBeNull(); // 30 s away: no offline pay

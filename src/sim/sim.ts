@@ -45,6 +45,19 @@ export interface PopEvent {
   tier: Tier;
 }
 
+/**
+ * Diamond Moment (M11): the session's first diamond sold, or diamonds sold reaching a threshold.
+ * For drawing and sound only; the scene drains them like pop events.
+ */
+export interface DiamondMoment {
+  /** Diamonds sold (the goal counter) when it fired. */
+  diamondsSold: number;
+  /** The threshold reached, or null for the session's first diamond. */
+  threshold: number | null;
+  /** True when it is (also) the session's first diamond. */
+  first: boolean;
+}
+
 /** Upgrade levels that change a rate (miner count, pads and tier cap live in their own fields). */
 export interface Levels {
   minerSpeed: number;
@@ -78,6 +91,10 @@ export interface SimState {
   tierCap: Tier;
   /** Merges since the game last drained them (capped at maxPopEvents). */
   popEvents: PopEvent[];
+  /** Diamond Moments since the game last drained them. Not saved. */
+  diamondMoments: DiamondMoment[];
+  /** A diamond has been sold on the belt since the game was opened. Not saved: each session starts false. */
+  sessionDiamond: boolean;
   coins: number;
   lifetimeCoins: number;
   itemsSold: number;
@@ -143,6 +160,8 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     compactors: [],
     tierCap: settings.tierCapStart,
     popEvents: [],
+    diamondMoments: [],
+    sessionDiamond: false,
     coins: 0,
     lifetimeCoins: 0,
     itemsSold: 0,
@@ -305,7 +324,21 @@ function sell(s: SimState, tier: Tier): void {
     s.diamondsSold++;
     s.diamondsSoldRun++;
     s.diamondBucket++;
+    checkDiamondMoment(s);
   }
+}
+
+/**
+ * Diamond Moment (M11): fires on the session's first diamond and when diamonds sold reaches each threshold.
+ * Diamonds sold only ever rises by 1 per sale, so each threshold is hit exactly once (never twice).
+ * Both on the same sale fire one moment.
+ */
+function checkDiamondMoment(s: SimState): void {
+  const first = !s.sessionDiamond;
+  s.sessionDiamond = true;
+  const threshold = s.settings.diamondMoment.thresholds.includes(s.diamondsSold) ? s.diamondsSold : null;
+  if (!first && threshold === null) return;
+  s.diamondMoments.push({ diamondsSold: s.diamondsSold, threshold, first });
 }
 
 /** The pad placed on a slot, if any. */

@@ -94,6 +94,16 @@ export function collectOffline(s: SimState): OfflineReward | null {
   return r;
 }
 
+/**
+ * Return heap (M11): how many nuggets the welcome-back pile shows on the floor by the Vault.
+ * Grows with hours away (nuggetsPerHour), at least minNuggets, at most maxNuggets.
+ */
+export function heapNuggets(s: SimState, awaySeconds: number): number {
+  const h = s.settings.heap;
+  if (!Number.isFinite(awaySeconds) || awaySeconds <= 0) return 0;
+  return Math.max(h.minNuggets, Math.min(h.maxNuggets, Math.round((h.nuggetsPerHour * awaySeconds) / HOUR)));
+}
+
 /** "1h 05m", "3d 0h", "59s". */
 export function formatDuration(seconds: number): string {
   const t = Math.floor(seconds);

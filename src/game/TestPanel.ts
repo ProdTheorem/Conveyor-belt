@@ -116,7 +116,7 @@ export class TestPanel {
       const label = h % 24 === 0 ? `+${h / 24}d` : `+${h}h`;
       this.button(X0 + i * (sw + 4), 218, sw, 26, label, () => {
         this.scene.timeSkip(h);
-        this.say(`Time skip ${label}: see the welcome-back pile`);
+        this.say(`Time skip ${label}: see the return heap by the Vault`);
       });
     });
     const rx = X0 + skips.length * (sw + 4);

@@ -8,11 +8,11 @@ import {
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
-import { formatNumber, goalText } from '../sim/format';
+import { formatNumber, goalText, withCommas } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
-import { collectOffline, formatDuration, goOffline, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
+import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
@@ -25,6 +25,12 @@ const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
 const GLOW = 0x7fe3a8;
 const BTN = 0x2a3140;
 const BTN_ON = 0x2f6b4a;
+/** Return heap: the floor right of the Vault. */
+const HEAP = { x: 690, y: 600, w: 250, floorY: 716 };
+const NUGGET = 0xf2c94c;
+/** Golden-ratio hash in 0..1 for a stable, irregular heap. */
+const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
+
 /** Card progress bar in the top bar. */
 const PROG = { x: 740, w: 200 };
 
@@ -76,8 +82,18 @@ export class MainScene extends Phaser.Scene {
   private lastWallMs = Date.now();
   private saveNotice: Phaser.GameObjects.Text | null = null;
   private saveNoticeText = '';
-  private welcome!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
+  private loadedSave = false;
+  private heap!: { zone: Phaser.GameObjects.Zone; gfx: Phaser.GameObjects.Graphics; label: Phaser.GameObjects.Text };
+  /** Nuggets flying into the Vault after a sweep (real-time ms start). */
+  private sweep: { start: number; from: { x: number; y: number; diamond: boolean }[] } | null = null;
   private muteText!: Phaser.GameObjects.Text;
+  private motionText!: Phaser.GameObjects.Text;
+  /** Diamond Moment now playing (real-time ms start), its ring and banner. */
+  private moment: { start: number; text: string } | null = null;
+  private momentGfx!: Phaser.GameObjects.Graphics;
+  private momentText!: Phaser.GameObjects.Text;
+  /** Visual clock: runs slow during a Diamond Moment while the sim keeps its speed. */
+  private visualNow = 0;
   private progress!: { bar: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
   private cardUi!: {
     root: Phaser.GameObjects.Container;
@@ -99,6 +115,8 @@ export class MainScene extends Phaser.Scene {
     this.prefs = defaultPrefs(this.sim.settings);
     this.saving = !new URLSearchParams(location.search).has('fpstest');
     if (this.saving) this.loadSave();
+    // A new game follows the OS reduce-motion setting; a save keeps the player's choice.
+    if (!this.loadedSave) this.prefs.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     this.gfx = this.add.graphics();
     this.itemGfx = this.add.graphics().setDepth(3);
     this.popStart = new Array(this.sim.slots.length).fill(-Infinity);
@@ -144,7 +162,11 @@ export class MainScene extends Phaser.Scene {
     };
 
     this.createShop();
-    this.createWelcome();
+    this.createHeap();
+    this.momentGfx = this.add.graphics().setDepth(6);
+    this.momentText = this.add.text(LAYOUT.beltX + LAYOUT.beltW / 2, 300, '', {
+      ...FONT, fontSize: '28px', color: '#7fd8f7', stroke: '#0d0f14', strokeThickness: 5,
+    }).setOrigin(0.5).setDepth(7).setVisible(false);
     this.createCards();
     this.createSmelt();
 
@@ -154,6 +176,16 @@ export class MainScene extends Phaser.Scene {
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
         this.prefs.muted = !this.prefs.muted;
+        void this.save();
+      });
+    // Reduce motion: Diamond Moments play only their sound; the heap sweeps in at once.
+    this.motionText = this.add.text(LAYOUT.width - 16, 36, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
+      .setOrigin(1, 0).setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (!p.leftButtonDown()) return;
+        this.prefs.reduceMotion = !this.prefs.reduceMotion;
+        if (this.prefs.reduceMotion) this.endMoment();
+        console.log(`reduce motion: ${this.prefs.reduceMotion ? 'on' : 'off'}`);
         void this.save();
       });
 
@@ -298,6 +330,7 @@ export class MainScene extends Phaser.Scene {
       const { state, prefs, reward, savedAt } = loadGame(this.sim.settings, json, Date.now());
       this.sim = state;
       this.prefs = prefs;
+      this.loadedSave = true;
       console.log(`save: loaded from ${from} (saved ${new Date(savedAt).toISOString()})` +
         (reward ? `, away ${formatDuration(reward.awaySeconds)}` : ', no offline reward'));
       return true;
@@ -340,43 +373,89 @@ export class MainScene extends Phaser.Scene {
     void this.save();
   }
 
-  private createWelcome(): void {
-    const w = 440;
-    const h = 250;
-    const x = (LAYOUT.width - w) / 2;
-    const y = (LAYOUT.height - h) / 2;
-    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
-    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.6).setOrigin(0).setInteractive();
-    const box = this.add.rectangle(x, y, w, h, 0x161a22).setOrigin(0).setStrokeStyle(2, 0xc9a227);
-    const title = this.add.text(LAYOUT.width / 2, y + 22, 'Welcome back!', { ...FONT, fontSize: '22px' }).setOrigin(0.5, 0);
-    const body = this.add.text(LAYOUT.width / 2, y + 64, '', { ...FONT, fontSize: '15px', align: 'center', lineSpacing: 6 })
-      .setOrigin(0.5, 0);
-    const bw = 160;
-    const btn = this.add.rectangle(LAYOUT.width / 2 - bw / 2, y + h - 62, bw, 40, BTN_ON).setOrigin(0)
+  /** Return heap (M11): the offline pile lies on the floor beside the Vault. One click sweeps it in. */
+  private createHeap(): void {
+    const gfx = this.add.graphics().setDepth(2);
+    const label = this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 56, '', {
+      ...FONT, fontSize: '13px', align: 'center', lineSpacing: 3,
+    }).setOrigin(0.5, 0).setDepth(2).setVisible(false);
+    const zone = this.add.zone(HEAP.x, HEAP.y - 56, HEAP.w, HEAP.floorY - HEAP.y + 56).setOrigin(0)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
-        if (!p.leftButtonDown()) return;
+        if (!p.leftButtonDown() || !this.sim.pendingOffline) return;
+        const from = this.heapNuggets();
         const r = collectOffline(this.sim);
-        if (r) console.log(`collect: +${formatNumber(r.coins)} coins, +${formatNumber(r.diamonds)} diamonds`);
+        if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, +${formatNumber(r.diamonds)} diamonds`);
+        if (!this.prefs.reduceMotion) this.sweep = { start: this.time.now, from };
         void this.save();
       });
-    const label = this.add.text(LAYOUT.width / 2, y + h - 42, 'Collect', { ...FONT, fontSize: '16px' }).setOrigin(0.5);
-    root.add([dim, box, title, body, btn, label]);
-    this.welcome = { root, body };
+    zone.input!.enabled = false;
+    this.heap = { zone, gfx, label };
   }
 
-  private updateWelcome(): void {
+  /** Nugget positions for the pile now waiting: a mound that grows with hours away. Diamond-blue ones on top. */
+  private heapNuggets(): { x: number; y: number; diamond: boolean }[] {
     const r = this.sim.pendingOffline;
-    this.welcome.root.setVisible(r !== null);
-    if (!r) return;
-    const capped = r.paidSeconds < r.awaySeconds;
-    this.welcome.body.setText([
-      `You were away ${formatDuration(r.awaySeconds)}.`,
-      capped ? `Paid for ${formatDuration(r.paidSeconds)} (cap ${formatDuration(offlineCapSeconds(this.sim))}).` : '',
-      '',
-      `+${formatNumber(r.coins)} coins`,
-      `+${formatNumber(r.diamonds)} diamonds`,
-    ]);
+    if (!r) return [];
+    const n = heapNuggets(this.sim, r.awaySeconds);
+    const diamonds = Math.min(n, Math.ceil(r.diamonds > 0 ? Math.max(1, n * 0.15) : 0));
+    const out = [];
+    // Rows of a mound: each row a little narrower and higher than the one below.
+    const size = 10;
+    const cx = HEAP.x + HEAP.w / 2;
+    let row = 0;
+    let k = 0;
+    while (k < n) {
+      const perRow = Math.max(1, Math.round(Math.sqrt(n) * 2) - row * 2);
+      for (let i = 0; i < perRow && k < n; i++, k++) {
+        const x = cx + (i - (perRow - 1) / 2) * size + (hash01(k) - 0.5) * 4;
+        const y = HEAP.floorY - size / 2 - row * (size - 3) - hash01(k + 99) * 2;
+        out.push({ x, y, diamond: k >= n - diamonds });
+      }
+      row++;
+    }
+    return out;
+  }
+
+  private drawNugget(g: Phaser.GameObjects.Graphics, x: number, y: number, diamond: boolean, alpha = 1): void {
+    g.fillStyle(diamond ? TIER_COLORS[4] : NUGGET, alpha);
+    g.fillPoints([
+      { x, y: y - 5 }, { x: x + 5, y: y - 1 }, { x: x + 3, y: y + 5 }, { x: x - 4, y: y + 4 }, { x: x - 5, y: y - 2 },
+    ], true);
+  }
+
+  private updateHeap(): void {
+    const r = this.sim.pendingOffline;
+    const g = this.heap.gfx;
+    g.clear();
+    this.heap.zone.input!.enabled = r !== null;
+    this.heap.label.setVisible(r !== null);
+    if (r) {
+      const capped = r.paidSeconds < r.awaySeconds;
+      this.heap.label.setText([
+        `Away ${formatDuration(r.awaySeconds)}${capped ? ` (paid ${formatDuration(r.paidSeconds)}, cap ${formatDuration(offlineCapSeconds(this.sim))})` : ''}`,
+        `+${formatNumber(r.coins)} coins  +${formatNumber(r.diamonds)} diamonds`,
+        'Click the heap to sweep it in',
+      ]);
+      const glow = this.prefs.reduceMotion ? 0.35 : 0.25 + 0.15 * Math.sin(this.time.now / 250);
+      g.fillStyle(NUGGET, glow * 0.4).fillEllipse(HEAP.x + HEAP.w / 2, HEAP.floorY - 4, HEAP.w * 0.8, 14);
+      for (const nug of this.heapNuggets()) this.drawNugget(g, nug.x, nug.y, nug.diamond);
+    }
+    // Sweep: the nuggets slide into the Vault and fade.
+    if (this.sweep) {
+      const p = (this.time.now - this.sweep.start) / this.sim.settings.heap.sweepMs;
+      if (p >= 1) this.sweep = null;
+      else {
+        const v = LAYOUT.vault;
+        const tx = v.x + v.w / 2;
+        const ty = v.y + v.h / 2;
+        this.sweep.from.forEach((f, i) => {
+          const q = Math.min(1, Math.max(0, p * 1.4 - (i / this.sweep!.from.length) * 0.4));
+          const e = q * q;
+          this.drawNugget(g, f.x + (tx - f.x) * e, f.y + (ty - f.y) * e - Math.sin(Math.PI * q) * 30, f.diamond, 1 - q * 0.6);
+        });
+      }
+    }
   }
 
   private createCards(): void {
@@ -416,10 +495,10 @@ export class MainScene extends Phaser.Scene {
     this.cardUi = { root, title, cards };
   }
 
-  /** Shows the card overlay (behind the welcome-back screen, which comes first). Returns true while it is up. */
+  /** Shows the card overlay (after the return heap is swept in). Returns true while it is up. */
   private updateCards(): boolean {
     const s = this.sim;
-    const offer = s.pendingOffline ? null : currentOffer(s);
+    const offer = s.pendingOffline ? null : currentOffer(s); // cards wait until the heap is swept in
     this.cardUi.root.setVisible(offer !== null);
     if (!offer) return false;
     const more = s.pendingOverlays - 1;
@@ -705,7 +784,7 @@ export class MainScene extends Phaser.Scene {
   private playPops(): void {
     const s = this.sim;
     const j = s.settings.juice;
-    const now = this.time.now;
+    const now = this.visualNow;
     for (let e = 0; e < s.popEvents.length; e++) {
       const ev = s.popEvents[e];
       const realNow = performance.now();
@@ -723,6 +802,65 @@ export class MainScene extends Phaser.Scene {
       if (audible) this.popSound(hz);
     }
     s.popEvents.length = 0;
+  }
+
+  /**
+   * Diamond Moment (M11): the pop sound jumps +5 semitones; unless reduce motion is on, 1.2 s of visual slow
+   * motion (the sim keeps its speed) and an expanding light ring from the Vault.
+   */
+  private playMoments(): void {
+    const s = this.sim;
+    if (s.diamondMoments.length === 0) return;
+    const m = s.diamondMoments[s.diamondMoments.length - 1]; // several in one frame: one moment
+    s.diamondMoments.length = 0;
+    const j = s.settings.juice;
+    const dm = s.settings.diamondMoment;
+    const chain = performance.now() - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain;
+    const semis = Math.min(chain * j.semitonesPerMerge, j.maxSemitones) + dm.semitones;
+    const hz = j.popBaseHz * Math.pow(2, semis / 12);
+    const text = m.threshold !== null ? `${withCommas(m.threshold)} diamonds sold!` : 'First diamond!';
+    console.log(`diamond moment: ${text} (sold ${m.diamondsSold}), +${semis} semitones, ${hz.toFixed(1)} Hz, ` +
+      `${this.prefs.reduceMotion ? 'reduce motion: sound only' : 'slow motion + ring'}`);
+    this.popSound(hz);
+    if (!this.prefs.reduceMotion) this.moment = { start: performance.now(), text };
+  }
+
+  private endMoment(): void {
+    this.moment = null;
+    this.momentGfx.clear();
+    this.momentText.setVisible(false);
+    this.sparks.timeScale = 1;
+  }
+
+  /** Visual time scale now: slowMoScale through most of the moment, easing back to 1 at its end. */
+  private visualScale(): number {
+    if (!this.moment) return 1;
+    const dm = this.sim.settings.diamondMoment;
+    const p = (performance.now() - this.moment.start) / dm.slowMoMs;
+    if (p >= 1) return 1;
+    const ease = p < 0.7 ? 0 : (p - 0.7) / 0.3;
+    return dm.slowMoScale + (1 - dm.slowMoScale) * ease * ease;
+  }
+
+  private drawMoment(): void {
+    const g = this.momentGfx;
+    g.clear();
+    if (!this.moment) return;
+    const dm = this.sim.settings.diamondMoment;
+    const p = (performance.now() - this.moment.start) / dm.slowMoMs;
+    if (p >= 1) { this.endMoment(); return; }
+    const v = LAYOUT.vault;
+    const cx = v.x + v.w / 2;
+    const cy = v.y + v.h / 2;
+    const r = dm.ringRadius * (1 - Math.pow(1 - p, 3));
+    const a = 1 - p;
+    // A soft light ring: a wide faint band, then the bright edge.
+    g.fillStyle(0xffffff, 0.12 * a).fillRect(0, LAYOUT.topBarH, LAYOUT.width, LAYOUT.height - LAYOUT.topBarH);
+    g.lineStyle(dm.ringWidth * 4, TIER_COLORS[4], 0.18 * a).strokeCircle(cx, cy, r);
+    g.lineStyle(dm.ringWidth * 2, TIER_COLORS[4], 0.4 * a).strokeCircle(cx, cy, r);
+    g.lineStyle(dm.ringWidth, 0xffffff, 0.9 * a).strokeCircle(cx, cy, r);
+    this.momentText.setText(this.moment.text).setVisible(true)
+      .setAlpha(Math.min(1, a * 2)).setScale(1 + 0.15 * (1 - Math.pow(1 - p, 2)));
   }
 
   private popSound(hz: number): void {
@@ -758,7 +896,12 @@ export class MainScene extends Phaser.Scene {
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
     if (this.stressFill) fillEmpty(s);
+    const scale = this.visualScale();
+    this.visualNow += deltaMs * scale;
+    this.sparks.timeScale = scale;
     this.playPops();
+    this.playMoments();
+    this.drawMoment();
     this.syncPads();
     this.syncCompactors();
     this.draw();
@@ -768,9 +911,10 @@ export class MainScene extends Phaser.Scene {
     this.goalTextObj.setText(goalText(s.diamondsSold, s.settings.goalDiamonds));
 
     this.updateShop();
-    this.updateWelcome();
+    this.updateHeap();
     this.updateProgress();
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
+    this.motionText.setText(this.prefs.reduceMotion ? 'Motion reduced' : 'Motion on');
 
     this.autosaveMs += deltaMs;
     if (this.autosaveMs >= s.settings.save.autosaveSeconds * 1000) void this.save();
@@ -845,7 +989,7 @@ export class MainScene extends Phaser.Scene {
     const ig = this.itemGfx;
     ig.clear();
     const j = s.settings.juice;
-    const now = this.time.now;
+    const now = this.visualNow;
     const frac = Math.min(1, Math.max(0, s.acc));
     const size = 18;
     for (let i = 0; i < n; i++) {
