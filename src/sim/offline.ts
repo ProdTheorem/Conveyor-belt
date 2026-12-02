@@ -1,6 +1,6 @@
 // Offline earnings. Pure simulation: never import Phaser here.
 import type { OfflineReward, SimState } from './sim';
-import { cardLevel, checkMilestones } from './sim';
+import { beltSpeed, cardLevel, checkMilestones, tick } from './sim';
 
 const HOUR = 3600;
 
@@ -57,6 +57,26 @@ export function goOffline(s: SimState, awaySeconds: number): OfflineReward | nul
       }
     : r;
   return s.pendingOffline;
+}
+
+/**
+ * A wall-clock gap while the game stayed open (the Mac slept, the window stalled).
+ * Gaps of minAwaySeconds or more go to the welcome-back pile, as if the game had been closed.
+ * Shorter gaps run as catch-up ticks (at most maxCatchUpTicks), so no time is dropped.
+ */
+export function resumeAfterGap(s: SimState, gapSeconds: number): 'offline' | 'ticks' | 'none' {
+  const o = s.settings.offline;
+  if (!Number.isFinite(gapSeconds) || gapSeconds <= 0) return 'none';
+  if (gapSeconds >= o.minAwaySeconds) return goOffline(s, gapSeconds) ? 'offline' : 'none';
+  s.acc += gapSeconds * beltSpeed(s) * s.gameSpeed;
+  let n = 0;
+  while (s.acc >= 1 && n < o.maxCatchUpTicks) {
+    tick(s);
+    s.acc -= 1;
+    n++;
+  }
+  if (s.acc >= 1) s.acc %= 1;
+  return 'ticks';
 }
 
 /** Collect: adds the pile's coins and diamonds. Both count toward milestones (lifetime coins) and the goal. */
