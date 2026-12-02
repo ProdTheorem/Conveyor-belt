@@ -4,7 +4,7 @@ import type { OfflineReward, SimState, Tier, Vein } from './sim';
 import { createState, checkMilestones, firstRockSeed } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 8;
+export const SAVE_VERSION = 9;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -26,7 +26,7 @@ export interface SaveData {
   tierCap: Tier;
   slots: (Tier | null)[];
   machines: (
-    | { type: 'pad'; slot: number | null; timer: number; filter: Tier | null }
+    | { type: 'pad'; slot: number | null; timer: number; filter: Tier | null; charge: number; boosts: number }
     | { type: 'compactor'; slot: number | null; tier: Tier; count: number }
   )[];
   miners: { slot: number; progress: number }[];
@@ -87,7 +87,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     tierCap: s.tierCap,
     slots: [...s.slots],
     machines: [
-      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer, filter: p.filter })),
+      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer, filter: p.filter, charge: p.charge, boosts: p.boosts })),
       ...s.compactors.map((c) => ({ type: 'compactor' as const, slot: c.slot, tier: c.tier, count: c.count })),
     ],
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
@@ -160,6 +160,11 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     vein: 'normal',
     veinPending: false,
   }),
+  // v9 (M14b Prism Charge): pads start uncharged with no boosts.
+  8: (d) => ({
+    ...d,
+    machines: d.machines.map((m: any) => (m.type === 'pad' ? { ...m, charge: 0, boosts: 0 } : m)),
+  }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -189,7 +194,7 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.pads = [];
   s.compactors = [];
   for (const m of d.machines) {
-    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer, filter: m.filter });
+    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer, filter: m.filter, charge: m.charge, boosts: m.boosts });
     else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
   }
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));

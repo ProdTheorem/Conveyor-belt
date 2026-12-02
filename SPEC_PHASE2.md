@@ -63,6 +63,16 @@ Read CLAUDE.md first; everything there still applies unless this file changes it
 - [ ] (T) Selling 1 Prism adds exactly 3 to the diamond counter.
 - [ ] (T) Bot reaches the first Prism within 3 days of simulated play.
 
+## M14b: Prism Charge + juice (S)
+- Prism Charge: a pad charges while it holds a diamond or better (waiting for a merge), filling in `prismCharge.chargeTicks` ticks. A Prism or better made on a pad charges it at once. A charged pad has `prismCharge.boosts` (5) boosts.
+- Each item that moves onto a charged pad uses 1 boost and pays +50% of its value on the spot (`prismCharge.bonus`), with a pink coin burst at the pad. When the boosts run out, the pad can charge again.
+- Juice: pop sparks in the tier's own shape; a coin fountain from the Vault on each sale, bigger for higher tiers (a Starstone sets off a small firework); charged pads have pink motes orbiting them (one per boost left) and a charge ring while filling; chained merges send out sparkle rings that grow with each step; a shimmer runs down the rails when the belt is busy. Reduce motion turns off the rings, the shimmer and the fountain.
+- Every number in `settings.json`.
+- [ ] (T) Holding a diamond for `chargeTicks` ticks charges the pad. A Prism made on a pad charges it at once.
+- [ ] (T) An item moving onto a charged pad pays exactly +50% of its value; the 6th item after charging pays nothing extra.
+- [ ] (T) Charges and boosts survive save and load.
+- [ ] 55 FPS or more with every effect on and a full belt (measured in the browser preview; Oscar checks on his Mac).
+
 ## M15: Onboarding, Nugget and Charms (M)
 - 5-step guide on a new save: watch a pop, place a pad, buy a miner, buy belt speed, open the shop tabs. Skippable.
 - Geode Nugget: about every 4 minutes a nugget lands in the Vault slot and waits 10 s. Click: 60 s of double miner rate. Ignore: it sells normally.

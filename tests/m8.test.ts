@@ -43,7 +43,7 @@ describe('M8: Smelt Down', () => {
     expect(s.lifetimeCoins).toBe(0);
     expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 });
     expect(s.miners.length).toBe(1);
-    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null }]);
+    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null, charge: 0, boosts: 0 }]);
     expect(s.compactors).toEqual([]);
     expect(s.cardsPicked).toEqual([]);
     expect(s.milestonesReached).toBe(0);

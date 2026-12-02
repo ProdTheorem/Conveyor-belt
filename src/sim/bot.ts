@@ -69,7 +69,8 @@ export function layoutScore(s: SimState, layout: number[]): number {
   const b = createState(s.settings, 1);
   b.rocks = [...s.rocks];
   b.depth = s.depth;
-  b.tierCap = s.settings.tierValues.length - 1;
+  // Up to diamond: the economy the layout serves. Prism and Starstone (M14) only add coins on top.
+  b.tierCap = s.settings.diamondTier;
   while (b.miners.length < s.settings.minerCountMax) addMiner(b);
   while (beltSpeed(b) < BENCH.beltSpeed && beltSpeed(b) < beltCap(b)) b.levels.beltSpeed++;
   b.levels.minerSpeed = 40; // supply-capped: miners drop as fast as the belt allows
