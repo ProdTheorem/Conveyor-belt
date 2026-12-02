@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
-  fillEmpty, TIER_NAMES, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
+  fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
   compactorOutput,
 } from '../sim/sim';
 import {
@@ -15,6 +15,7 @@ import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, offlineCapSeconds } from '../sim/offline';
 import { readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
+import { canSmelt, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
 
 const PAD_COLOR = 0xb48cff;
 const COMP_COLOR = 0xff7aa8;
@@ -81,6 +82,10 @@ export class MainScene extends Phaser.Scene {
     cards: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text; level: Phaser.GameObjects.Text }[];
   };
 
+  private smeltBtn!: { box: Phaser.GameObjects.Container; glow: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
+  private smeltUi!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
+  private smeltOpen = false;
+
   constructor() {
     super('main');
   }
@@ -137,6 +142,7 @@ export class MainScene extends Phaser.Scene {
     this.createShop();
     this.createWelcome();
     this.createCards();
+    this.createSmelt();
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
@@ -399,6 +405,81 @@ export class MainScene extends Phaser.Scene {
     return true;
   }
 
+  private createSmelt(): void {
+    // Button: bottom of the shop column.
+    const x0 = LAYOUT.shop.x + 16;
+    const w = LAYOUT.shop.w - 32;
+    const h = 56;
+    const box = this.add.container(x0, LAYOUT.height - h - 16);
+    const glow = this.add.graphics();
+    const bg = this.add.rectangle(0, 0, w, h, 0x3a2418).setOrigin(0).setStrokeStyle(2, 0xff8a3d)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (p.leftButtonDown() && canSmelt(this.sim)) this.smeltOpen = true;
+      });
+    const text = this.add.text(w / 2, h / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
+    box.add([glow, bg, text]);
+    this.smeltBtn = { box, glow, text };
+
+    // Confirm dialog
+    const dw = 480;
+    const dh = 330;
+    const x = (LAYOUT.width - dw) / 2;
+    const y = (LAYOUT.height - dh) / 2;
+    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.65).setOrigin(0).setInteractive();
+    const panel = this.add.rectangle(x, y, dw, dh, 0x161a22).setOrigin(0).setStrokeStyle(2, 0xff8a3d);
+    const title = this.add.text(LAYOUT.width / 2, y + 20, 'Smelt Down?', { ...FONT, fontSize: '22px', color: '#ff8a3d' }).setOrigin(0.5, 0);
+    const body = this.add.text(x + 28, y + 62, '', { ...FONT, fontSize: '14px', lineSpacing: 5 });
+    const bw = 170;
+    const mkBtn = (bx: number, label: string, color: number, onClick: () => void) => {
+      const r = this.add.rectangle(bx, y + dh - 60, bw, 40, color).setOrigin(0)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) onClick(); });
+      const l = this.add.text(bx + bw / 2, y + dh - 40, label, { ...FONT, fontSize: '16px' }).setOrigin(0.5);
+      return [r, l];
+    };
+    const cancel = mkBtn(LAYOUT.width / 2 - bw - 10, 'Cancel', BTN, () => { this.smeltOpen = false; });
+    const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Smelt Down', 0x8a3d14, () => {
+      this.smeltOpen = false;
+      if (!smeltDown(this.sim)) return;
+      this.replaceSim(this.sim); // rebuild pad and Compactor objects for the reset machines
+      const s = this.sim;
+      console.log(`smelt down: Cores ${s.cores}, Depth ${s.depth}, belt cap ${beltCap(s)}, diamonds sold ${s.diamondsSold}`);
+      void this.save();
+    });
+    root.add([dim, panel, title, body, ...cancel, ...confirm]);
+    this.smeltUi = { root, body };
+  }
+
+  /** Smelt Down button and confirm dialog. Returns true while the dialog is up (the game pauses). */
+  private updateSmelt(): boolean {
+    const s = this.sim;
+    const ok = canSmelt(s);
+    const need = smeltThreshold(s);
+    const w = LAYOUT.shop.w - 32;
+    this.smeltBtn.text.setText(`SMELT DOWN\n${formatNumber(s.diamondsSoldRun)} / ${formatNumber(need)} diamonds this run`);
+    this.smeltBtn.box.setAlpha(ok ? 1 : 0.4);
+    this.smeltBtn.glow.clear();
+    if (ok) this.smeltBtn.glow.lineStyle(8, 0xff8a3d, 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
+    if (!ok) this.smeltOpen = false;
+    this.smeltUi.root.setVisible(this.smeltOpen);
+    if (!this.smeltOpen) return false;
+    const p = smeltPreview(s);
+    const arrow = (a: number, b: number) => (a === b ? `${a} (max)` : `${a} → ${b}`);
+    this.smeltUi.body.setText([
+      'Resets: coins, upgrades, pads, Compactors, cards.',
+      `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}),`,
+      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}.`,
+      '',
+      'Rewards:',
+      `  Cores      ${arrow(p.cores[0], p.cores[1])}  (Vault +${Math.round(s.settings.coreBonus * 100)}% each)`,
+      `  Belt cap   ${arrow(p.beltCap[0], p.beltCap[1])} slots/s`,
+      `  Depth      ${arrow(p.depth[0], p.depth[1])}  (miners drop ${TIER_NAMES[p.minerTier[1]]})`,
+    ]);
+    return true;
+  }
+
   private updateProgress(): void {
     const s = this.sim;
     const p = milestoneProgress(s);
@@ -609,7 +690,8 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     // A card overlay pauses the game until a card is picked.
     const picking = this.updateCards();
-    if (!this.paused && !picking) advance(s, deltaMs / 1000);
+    const smelting = this.updateSmelt();
+    if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
     if (this.stressFill) fillEmpty(s);
     this.playPops();
     this.syncPads();

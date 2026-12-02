@@ -22,6 +22,14 @@
   "padsMax": 8,
   "maxPopEvents": 64,
   "goalDiamonds": 1000000,
+  "smeltDown": {
+    "thresholds": [1000, 20000, 100000],
+    "growth": 2,
+    "coresPerSmelt": 1,
+    "beltCapStep": 5,
+    "beltCapMax": 30,
+    "depthMax": 2
+  },
   "compactor": {
     "need": 6,
     "tierJump": 2,

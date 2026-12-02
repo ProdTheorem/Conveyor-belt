@@ -4,7 +4,7 @@ import type { OfflineReward, SimState, Tier } from './sim';
 import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -37,6 +37,7 @@ export interface SaveData {
   pendingOffline: OfflineReward | null;
   depth: number;
   cores: number;
+  smelts: number;
   /** 60 s averages for offline pay, plus the shorter readout windows and clock, so a load plays on exactly. */
   stats: {
     itemsSold: number;
@@ -87,6 +88,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     pendingOffline: s.pendingOffline ? { ...s.pendingOffline } : null,
     depth: s.depth,
     cores: s.cores,
+    smelts: s.smelts,
     stats: {
       itemsSold: s.itemsSold,
       ticks: s.ticks,
@@ -119,6 +121,8 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   1: (d) => ({ ...d, popRngState: (d.rngState ^ 0x9e3779b9) >>> 0, milestonesReached: 0, cardOffer: null }),
   // v3 (M7 Compactor): machines may now hold Compactors. A v2 save has none, so nothing changes.
   2: (d) => d,
+  // v4 (M8 Smelt Down): Smelt Downs done. Before M8 no save could have smelted, so it equals Cores (0).
+  3: (d) => ({ ...d, smelts: d.cores ?? 0 }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -160,6 +164,7 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.pendingOffline = d.pendingOffline ? { ...d.pendingOffline } : null;
   s.depth = d.depth;
   s.cores = d.cores;
+  s.smelts = d.smelts;
   const st = d.stats;
   s.itemsSold = st.itemsSold;
   s.ticks = st.ticks;
