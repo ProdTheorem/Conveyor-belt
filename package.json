@@ -23,6 +23,8 @@
   },
   "homepage": "https://github.com/ProdTheorem/Conveyor-belt#readme",
   "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@fontsource/rubik": "^5.3.0",
     "phaser": "^3.90.0"
   },
   "devDependencies": {

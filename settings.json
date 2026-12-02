@@ -91,6 +91,26 @@
     "maxNuggets": 60,
     "sweepMs": 500
   },
+  "look": {
+    "bloom": 1,
+    "glowPx": [0, 2, 4, 6, 10],
+    "glowLayers": 3,
+    "glowAlpha": 0.22,
+    "tierSizePx": [14, 15, 16, 18, 20],
+    "depthZoom": [1, 0.95, 0.9, 0.85],
+    "zoomLerp": 0.05,
+    "masteryThresholds": [1000, 10000, 100000],
+    "masteryOutlinePx": [1, 1.5, 2],
+    "rings": {
+      "base": 6,
+      "outerRadius": 760,
+      "step": 60,
+      "facets": 28,
+      "jitter": 0.035,
+      "maxHued": 6,
+      "hueAlpha": 0.18
+    }
+  },
   "debug": {
     "gameSpeeds": [1, 10, 100],
     "addCoins": 1000,

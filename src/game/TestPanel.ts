@@ -12,11 +12,13 @@ import { snapshot, loadSnapshot } from '../sim/snapshot';
 import { formatNumber } from '../sim/format';
 import { offlineCapSeconds, offlineCoinRate } from '../sim/offline';
 import { LAYOUT } from './layout';
+import { COLOR, CSS, FONT_NUM, TIER_CSS } from './palette';
 
-const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
-const DIM = '#9aa3ad';
-const BTN = 0x2a3140;
-const BTN_ON = 0x2f6b4a;
+const FONT = { fontFamily: FONT_NUM, color: CSS.text };
+const DIM = CSS.dim;
+const BTN = COLOR.belt;
+const BTN_ON = COLOR.accent;
+const BTN_ON_ALPHA = 0.45;
 const W = LAYOUT.testPanel.w;
 const X0 = 12;
 const ROW_H = 30;
@@ -61,7 +63,7 @@ export class TestPanel {
     const sc = scene;
     this.paths = settingPaths(sc.sim.settings);
     this.root = sc.add.container(0, LAYOUT.topBarH).setDepth(10).setVisible(false);
-    this.root.add(sc.add.rectangle(0, 0, W, LAYOUT.height - LAYOUT.topBarH, 0x10131a, 0.96).setOrigin(0)
+    this.root.add(sc.add.rectangle(0, 0, W, LAYOUT.height - LAYOUT.topBarH, COLOR.background, 0.96).setOrigin(0)
       .setInteractive()); // swallow clicks so they don't reach the game underneath
     this.text(X0, 8, 'TEST PANEL (F1)', 13, DIM);
 
@@ -132,7 +134,7 @@ export class TestPanel {
       this.lastChange = null;
       this.say('Reset: new game saved');
     });
-    this.status = this.text(X0, 252, '', 11, '#7fe3a8');
+    this.status = this.text(X0, 252, '', 11, TIER_CSS[3]);
 
     // Readout
     this.readout = this.text(X0, 270, '', 11);
@@ -145,10 +147,10 @@ export class TestPanel {
     for (let r = 0; r < this.visibleRows; r++) {
       const y = LIST_TOP + r * ROW_H;
       const label = this.text(X0, y, '', 11);
-      const value = this.text(W - X0, y, '', 11, '#f2c94c').setOrigin(1, 0);
+      const value = this.text(W - X0, y, '', 11, TIER_CSS[2]).setOrigin(1, 0);
       const track = sc.add.rectangle(X0, y + 19, TRACK_W, 4, BTN).setOrigin(0, 0.5);
-      const fill = sc.add.rectangle(X0, y + 19, 0, 4, 0x4a8fd9).setOrigin(0, 0.5);
-      const knob = sc.add.rectangle(X0, y + 19, 8, 14, 0xe8ecf1);
+      const fill = sc.add.rectangle(X0, y + 19, 0, 4, COLOR.accent).setOrigin(0, 0.5);
+      const knob = sc.add.rectangle(X0, y + 19, 8, 14, COLOR.text);
       const zone = sc.add.rectangle(X0 - 4, y + 10, TRACK_W + 8, 18, 0, 0).setOrigin(0)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
@@ -194,7 +196,7 @@ export class TestPanel {
   }
 
   private say(msg: string, error = false): void {
-    this.status.setText(msg).setColor(error ? '#ff7b7b' : '#7fe3a8');
+    this.status.setText(msg).setColor(error ? CSS.warning : TIER_CSS[3]);
   }
 
   private stepTier(d: number): void {
@@ -267,10 +269,10 @@ export class TestPanel {
     while (this.fpsSamples.length > keep) this.fpsSamples.shift();
     if (!this.root.visible) return;
 
-    for (const b of this.speedButtons) b.bg.setFillStyle(!sc.paused && b.speed === s.gameSpeed ? BTN_ON : BTN);
-    this.pauseBg.setFillStyle(sc.paused ? BTN_ON : BTN);
+    for (const b of this.speedButtons) { const on = !sc.paused && b.speed === s.gameSpeed; b.bg.setFillStyle(on ? BTN_ON : BTN, on ? BTN_ON_ALPHA : 1); }
+    this.pauseBg.setFillStyle(sc.paused ? BTN_ON : BTN, sc.paused ? BTN_ON_ALPHA : 1);
     this.stressBtn.text.setText(`Stress fill ${sc.stressFill ? 'ON' : 'off'}`);
-    this.stressBtn.bg.setFillStyle(sc.stressFill ? BTN_ON : BTN);
+    this.stressBtn.bg.setFillStyle(sc.stressFill ? BTN_ON : BTN, sc.stressFill ? BTN_ON_ALPHA : 1);
     this.spawnTierText.setText(TIER_NAMES[this.spawnTier] ?? `T${this.spawnTier}`);
     this.spawnSlotText.setText(String(this.spawnSlot));
 
@@ -304,7 +306,7 @@ export class TestPanel {
       const v = getSetting(s.settings, path);
       const t = sliderPosition(spec, v);
       const changed = v !== defaultValue(path);
-      row.label.setText(path).setColor(spec.locked ? DIM : changed ? '#7fd8f7' : FONT.color);
+      row.label.setText(path).setColor(spec.locked ? DIM : changed ? TIER_CSS[4] : FONT.color);
       row.value.setText(spec.locked ? `${v} (fixed)` : String(v));
       row.fill.width = TRACK_W * t;
       row.knob.x = X0 + TRACK_W * t;
