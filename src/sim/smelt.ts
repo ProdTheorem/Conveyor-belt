@@ -60,6 +60,8 @@ export function smeltDown(s: SimState): boolean {
   fresh.depth = depth;
   fresh.tierCap = keptTierCap(s, depth);
   fresh.pendingOffline = s.pendingOffline;
+  fresh.sessionDiamond = s.sessionDiamond; // a Smelt Down is not a new session
+  fresh.diamondMoments = s.diamondMoments;
   fresh.factoryLevelKept = s.factoryLevelKept + s.cardsPicked.length;
   fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
   Object.assign(s, fresh);

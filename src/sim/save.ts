@@ -4,12 +4,14 @@ import type { OfflineReward, SimState, Tier } from './sim';
 import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
   volume: number;
   muted: boolean;
+  /** Reduce motion (M11): Diamond Moments play only their sound; the return heap sweeps in at once. */
+  reduceMotion: boolean;
 }
 
 export interface SaveData {
@@ -59,10 +61,11 @@ export interface SaveData {
   };
   volume: number;
   muted: boolean;
+  reduceMotion: boolean;
 }
 
 export function defaultPrefs(settings: Settings): Prefs {
-  return { volume: settings.save.volumeStart, muted: false };
+  return { volume: settings.save.volumeStart, muted: false, reduceMotion: false };
 }
 
 export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
@@ -111,6 +114,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     },
     volume: prefs.volume,
     muted: prefs.muted,
+    reduceMotion: prefs.reduceMotion,
   };
 }
 
@@ -130,6 +134,8 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   // v5 (M10 economy): Deep Drill level, Factory Level kept through Smelt Down, the pad blueprint.
   // A v4 save that already smelted keeps no earlier cards (they weren't counted) and has no blueprint.
   4: (d) => ({ ...d, levels: { ...d.levels, deepDrill: 0 }, factoryLevelKept: 0, blueprint: null }),
+  // v6 (M11 Diamond Moment): the reduce-motion setting, off.
+  5: (d) => ({ ...d, reduceMotion: false }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -190,7 +196,7 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.offlineCoinHistory = [...st.offlineCoinHistory];
   s.offlineDiamondHistory = [...st.offlineDiamondHistory];
   checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned
-  return { state: s, prefs: { volume: d.volume, muted: d.muted } };
+  return { state: s, prefs: { volume: d.volume, muted: d.muted, reduceMotion: d.reduceMotion } };
 }
 
 /**

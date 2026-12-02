@@ -320,7 +320,7 @@ describe('M10: save v5', () => {
     delete d.blueprint;
     const m = migrate(d);
     expect(m.version).toBe(SAVE_VERSION);
-    expect(SAVE_VERSION).toBe(5);
+    expect(SAVE_VERSION).toBeGreaterThanOrEqual(5);
     expect(m.levels.deepDrill).toBe(0);
     expect(m.factoryLevelKept).toBe(0);
     expect(m.blueprint).toBeNull();
