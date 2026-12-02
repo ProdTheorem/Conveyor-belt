@@ -149,6 +149,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - The first pad is free.
 - M10 (Dec 2): see SPEC_PHASE2.md. Each Core adds +1 belt cap and +10% miner rate; only belt-sold diamonds count toward 1M; only the Factory Level count survives Smelt Down; the pad jam fix above; balance numbers retuned with the bot.
 - M13 (Dec 2): rocks never spawn on the 6 miner slots (miners never move); every run has rocks, the first included (older tests switch them off with `rocks.count` 0); Strange = 5 rocks + 2 seeded free cards that count toward Factory Level. Rocks block all machines. The bot picks its pad layout by a short benchmark sim.
+- M15 (Dec 2): Crystal Charms are all owned from the start; their 3 slots open at the 1K, 100K and 9M card milestones and stay open through Smelt Down, with the charms; swaps only while a card overlay is open. Lucky Pop and Tight Press left the cards for charms (8 cards remain). The Geode Nugget floats over the Vault (never blocks slot 23); click = 60 s of ×2 miner rate, ignored = sells for 10 × the Depth ore value. A new save starts with the free pad on slot 22 (or the lowest free slot to 16).
 - Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8, tuned to 0.5 in M10) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow

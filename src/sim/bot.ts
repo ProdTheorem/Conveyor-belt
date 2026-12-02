@@ -1,11 +1,11 @@
 // Balance bot (SPEC_PHASE2 M10): plays the whole game on the headless sim, tick by tick, with a simple
 // strategy, and logs every new kind of purchase or choice. Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { CardId, SimState, VeinId } from './sim';
+import type { CardId, CharmId, SimState, VeinId } from './sim';
 import {
   createState, tick, placePad, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
   minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, padHoldTicks, diamondsPerSecond, minersBlocked,
-  removePad, isRock, addMiner, beltCap, newPad, compactorOutput,
+  removePad, isRock, addMiner, beltCap, newPad, compactorOutput, setCharm,
 } from './sim';
 import { pickVein, veinRocks } from './veins';
 import { UpgradeId, buy, costAt, isMaxed, level } from './shop';
@@ -131,8 +131,16 @@ function chooseVein(s: SimState): VeinId {
 
 /** Card picks, best first. */
 const CARD_PRIORITY: CardId[] = [
-  'minerRate', 'beltLevel', 'padHold', 'vault', 'freeMiner', 'ironValue', 'popSkip', 'compactorNeed', 'offlineCap', 'freePad',
+  'minerRate', 'beltLevel', 'padHold', 'vault', 'freeMiner', 'ironValue', 'offlineCap', 'freePad',
 ];
+
+/**
+ * Charms (M15) the bot puts in its slots as they open. Only Pad Pops: the bot's Depth 0 layout (Compactors on
+ * iron) makes almost no diamonds, so its first Smelt Down rests on the offline diamond average, and the other
+ * charms shift its timing enough to stall it there in some seeds (seed 1 with Pad Pops + Tight Press + Side
+ * Chute: no Smelt Down in 40 days). Twin Drop and Copper as Iron stalled it on their own; Lucky Pop took 31 days.
+ */
+const CHARM_PRIORITY: CharmId[] = ['padPops'];
 
 /**
  * Upgrades the bot considers, with a weight on their price (lower = bought sooner). Tier unlocks up to diamond
@@ -210,6 +218,14 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
   };
 
   const decide = () => {
+    // Charms (M15) swap only on a card overlay: fill the open slots in priority order, before the pick.
+    if (currentOffer(s)) {
+      for (let k = 0; k < s.charmSlotsOpen; k++) {
+        if (s.charms[k] !== null) continue;
+        const want = CHARM_PRIORITY.find((c) => !s.charms.includes(c));
+        if (want && setCharm(s, k, want)) note(`charm:${want}`);
+      }
+    }
     for (let offer = currentOffer(s); offer; offer = currentOffer(s)) {
       const best = [...offer].sort((a, b) => CARD_PRIORITY.indexOf(a) - CARD_PRIORITY.indexOf(b))[0];
       pickCard(s, offer.indexOf(best));

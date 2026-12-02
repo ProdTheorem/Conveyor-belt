@@ -9,12 +9,22 @@ export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond', 'Pris
 /** Items a pop merges into one (the core rule: 3 identical items). */
 export const MERGE_SIZE = 3;
 
-/** The 10 cards (CLAUDE.md §3). Their numbers live in settings.cards. */
+/**
+ * The cards (CLAUDE.md §3). Their numbers live in settings.cards. M15: the two rule cards (Lucky Pop and
+ * Tight Press) became Crystal Charms, so 8 remain.
+ */
 export const CARD_IDS = [
   'minerRate', 'padHold', 'beltLevel', 'freeMiner', 'vault',
-  'ironValue', 'offlineCap', 'popSkip', 'compactorNeed', 'freePad',
+  'ironValue', 'offlineCap', 'freePad',
 ] as const;
 export type CardId = (typeof CARD_IDS)[number];
+
+/**
+ * Crystal Charms (M15): each changes a rule. All are owned from the start; slots open at card milestones
+ * (settings.charms.slotMilestones) and charms can be swapped only while a card overlay is open.
+ */
+export const CHARM_IDS = ['padPops', 'copperAsIron', 'twinDrop', 'luckyPop', 'tightPress', 'sideChute'] as const;
+export type CharmId = (typeof CHARM_IDS)[number];
 
 export interface Miner {
   slot: number;
@@ -117,7 +127,7 @@ export interface SimState {
   popEvents: PopEvent[];
   /** Diamond Moments since the game last drained them. Not saved. */
   diamondMoments: DiamondMoment[];
-  /** Prism Charge bonuses since the game last drained them (capped at maxPopEvents). Not saved. */
+  /** Prism Charge and Pad Pops bonuses since the game last drained them (capped at maxPopEvents). Not saved. */
   chargeEvents: ChargeEvent[];
   /** Tiers sold to the Vault since the game last drained them (capped at maxPopEvents). Not saved. */
   saleEvents: Tier[];
@@ -152,6 +162,22 @@ export interface SimState {
   vein: Vein;
   /** True from a Smelt Down until a vein is picked (the game pauses on the vein overlay). */
   veinPending: boolean;
+  /** Crystal Charms (M15): what each of the 3 slots holds (null = empty). Kept through Smelt Down. */
+  charms: (CharmId | null)[];
+  /** Charm slots opened so far (0..3). They open at card milestones and stay open through Smelt Down. */
+  charmSlotsOpen: number;
+  /** Geode Nugget (M15) waiting over the Vault: clickable while time < expiresAt (game seconds). */
+  nugget: { landedAt: number; expiresAt: number } | null;
+  /** Game time the next nugget lands (time resets with each run, so this does too). */
+  nuggetNextAt: number;
+  /** Game time the nugget's double miner rate ends. */
+  nuggetBoostUntil: number;
+  /** Seeded RNG for nugget intervals (apart from the card RNG, so nuggets never change the offers). */
+  nuggetRngState: number;
+  /** Nuggets landed, clicked and sold since the game was opened, for tests and the readout. Not saved. */
+  nuggetStats: { landed: number; clicked: number; sold: number };
+  /** Onboarding guide step (M15): 0..GUIDE_STEPS-1 while it shows, GUIDE_STEPS once done or skipped. */
+  guideStep: number;
   /** Seeded RNG state for card offers. */
   rngState: number;
   /** Seeded RNG state for the pop-skip card (kept apart so play never changes the offers). */
@@ -218,6 +244,14 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     rockSeed: firstRockSeed(seed),
     vein: 'normal',
     veinPending: false,
+    charms: [null, null, null],
+    charmSlotsOpen: 0,
+    nugget: null,
+    nuggetNextAt: 0,
+    nuggetBoostUntil: 0,
+    nuggetRngState: (seed ^ 0x6a09e667) >>> 0,
+    nuggetStats: { landed: 0, clicked: 0, sold: 0 },
+    guideStep: 0,
     rngState: seed >>> 0,
     popRngState: (seed ^ 0x9e3779b9) >>> 0,
     pendingOverlays: 0,
@@ -242,6 +276,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
   for (let i = 0; i < settings.padsStart; i++) s.pads.push(newPad());
   s.rocks = generateRocks(settings, s.rockSeed, veinRockCount(settings, 'normal'));
+  scheduleNugget(s);
   return s;
 }
 
@@ -366,9 +401,24 @@ export function minerRateCap(s: SimState): number {
   return supplyCap(s) / Math.max(1, s.miners.length);
 }
 
-/** Drops per second per miner: the upgraded rate, capped so full supply stays near belt capacity. */
+/**
+ * Drops per second per miner: the upgraded rate, capped so full supply stays near belt capacity.
+ * After the cap: Twin Drop (M15) halves it (each drop is a pair) and a clicked Geode Nugget doubles it.
+ */
 export function minerRate(s: SimState): number {
-  return Math.min(minerRateRaw(s), minerRateCap(s));
+  const twin = hasCharm(s, 'twinDrop') ? s.settings.charms.twinDrop.rate : 1;
+  return Math.min(minerRateRaw(s), minerRateCap(s)) * twin * nuggetBoost(s);
+}
+
+/** Miner rate multiplier from a clicked Geode Nugget: boostMultiplier while it runs, else 1. */
+export function nuggetBoost(s: SimState): number {
+  return s.time < s.nuggetBoostUntil ? s.settings.nugget.boostMultiplier : 1;
+}
+
+/** True when charm `id` sits in an open slot. */
+export function hasCharm(s: SimState, id: CharmId): boolean {
+  for (let k = 0; k < s.charmSlotsOpen && k < s.charms.length; k++) if (s.charms[k] === id) return true;
+  return false;
 }
 
 /** Shop pad hold (capped at padHoldMax) plus the pad hold cards on top. */
@@ -411,6 +461,9 @@ export function checkMilestones(s: SimState): number {
     s.pendingOverlays++;
     n++;
   }
+  // Charm slots (M15) open at their milestones and stay open (milestones restart after a Smelt Down).
+  const open = s.settings.charms.slotMilestones.filter((m) => s.milestonesReached > m).length;
+  s.charmSlotsOpen = Math.max(s.charmSlotsOpen, Math.min(open, s.charms.length));
   return n;
 }
 
@@ -477,13 +530,22 @@ export function padHolds(s: SimState, pad: Pad, slot: number): boolean {
   if (pad.timer <= 0 || t === null || t >= s.tierCap) return false;
   // M13 tier filter: a filtered pad never holds another tier.
   if (pad.filter !== null && t !== pad.filter) return false;
+  const k = popKey(s, t);
   for (let j = slot - 1; j >= 0; j--) {
     const b = slots[j];
     if (b === null) return true;
-    if (b === t) continue;
-    return j < slot - 1 && b < t;
+    if (popKey(s, b) === k) continue;
+    return j < slot - 1 && popKey(s, b) < k;
   }
   return true;
+}
+
+/**
+ * What a tier counts as when pops look for three of a kind. Copper as Iron (M15): iron and copper count alike,
+ * so a mixed iron/copper triple pops (into the next tier above its highest item).
+ */
+export function popKey(s: SimState, t: Tier): number {
+  return t === 1 && hasCharm(s, 'copperAsIron') ? 0 : t;
 }
 
 /** The Compactor placed on a slot, if any. */
@@ -492,10 +554,10 @@ export function compactorAt(s: SimState, slot: number): Compactor | undefined {
   return undefined;
 }
 
-/** Items a Compactor needs per emit: settings.compactor.need, less the "Compactor needs 5" card. */
+/** Items a Compactor needs per emit: settings.compactor.need, less the Tight Press charm (M15). */
 export function compactorNeed(s: SimState): number {
-  const c = s.settings.cards.compactorNeed;
-  return Math.max(1, s.settings.compactor.need - c.bonus * cardLevel(s, 'compactorNeed'));
+  const less = hasCharm(s, 'tightPress') ? s.settings.charms.tightPress.less : 0;
+  return Math.max(1, s.settings.compactor.need - less);
 }
 
 /** Tier a Compactor of `tier` emits: tierJump higher, never past the top tier. */
@@ -574,17 +636,23 @@ function emitCompactors(s: SimState): void {
  */
 export function pop(s: SimState): number {
   const slots = s.slots;
-  const skip = s.settings.cards.popSkip.bonus * cardLevel(s, 'popSkip');
+  const skip = hasCharm(s, 'luckyPop') ? s.settings.charms.luckyPop.chance : 0;
+  const padPops = hasCharm(s, 'padPops') ? s.settings.charms.padPops.bonus : 0;
   let total = 0;
   let merged = true;
   while (merged) {
     merged = false;
     let i = slots.length - 1;
     while (i >= 2) {
-      const t = slots[i];
-      if (t !== null && t < s.tierCap && slots[i - 1] === t && slots[i - 2] === t) {
+      const a = slots[i];
+      const b = slots[i - 1];
+      const c = slots[i - 2];
+      // Three of a kind (Copper as Iron lets iron and copper mix); the result is one above the highest.
+      const t = a !== null && b !== null && c !== null && popKey(s, a) === popKey(s, b) && popKey(s, a) === popKey(s, c)
+        ? Math.max(a, b, c) : null;
+      if (t !== null && t < s.tierCap) {
         let out = t + 1;
-        // Pop-skip card: a chance to jump one more tier, within the cap.
+        // Lucky Pop charm (M15): a chance to jump one more tier, within the cap.
         if (skip > 0 && t + 2 <= s.tierCap) {
           const [r, next] = rng(s.popRngState);
           s.popRngState = next;
@@ -596,9 +664,13 @@ export function pop(s: SimState): number {
         s.moved[i - 1] = false;
         s.moved[i - 2] = false;
         itemEntered(s, i);
-        if (out > s.settings.diamondTier) {
-          const pad = padAt(s, i);
-          if (pad) { pad.boosts = s.settings.prismCharge.boosts; pad.charge = 0; }
+        const pad = padAt(s, i);
+        if (pad && out > s.settings.diamondTier) { pad.boosts = s.settings.prismCharge.boosts; pad.charge = 0; }
+        // Pad Pops charm (M15): a pop on a pad pays bonus × the new item's value on the spot.
+        if (pad && padPops > 0 && slots[i] !== null) {
+          const coins = padPops * itemValue(s, out);
+          earn(s, coins);
+          if (s.chargeEvents.length < s.settings.maxPopEvents) s.chargeEvents.push({ slot: i, tier: out, coins });
         }
         s.tierMerges[t]++;
         if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: out });
@@ -639,13 +711,24 @@ export function tick(s: SimState): void {
   emitCompactors(s);
   const speed = beltSpeed(s);
   const inc = minerRate(s) / speed;
+  const twin = hasCharm(s, 'twinDrop');
+  const chute = hasCharm(s, 'sideChute');
   for (const m of s.miners) {
     m.progress += inc;
     if (m.progress >= 1) {
-      if (slots[m.slot] === null) {
-        slots[m.slot] = minerTier(s);
+      // Twin Drop (M15): a drop is a pair, into the miner's slot and the one below, so both must be empty.
+      // Side Chute (M15): a single drop that finds its slot full goes into the slot below if that is empty.
+      const below = m.slot + 1;
+      const free = (i: number) => i < slots.length && slots[i] === null;
+      const into = twin
+        ? (free(m.slot) && free(below) ? [below, m.slot] : [])
+        : free(m.slot) ? [m.slot] : chute && free(below) ? [below] : [];
+      if (into.length > 0) {
+        for (const i of into) {
+          slots[i] = minerTier(s);
+          itemEntered(s, i);
+        }
         m.progress -= 1;
-        itemEntered(s, m.slot);
       } else {
         s.blockedBucket++;
       }
@@ -682,6 +765,74 @@ export function tick(s: SimState): void {
     s.minerTickBucket = 0;
     s.rateBucketTime += 1;
   }
+
+  // 5. Geode Nugget (M15): runs on game time, after the clock, so a nugget is never seen past its 10 s.
+  updateNugget(s);
+}
+
+/** Next nugget: intervalSeconds ± intervalJitter (seeded) from now. */
+export function scheduleNugget(s: SimState): void {
+  const n = s.settings.nugget;
+  const [r, next] = rng(s.nuggetRngState);
+  s.nuggetRngState = next;
+  s.nuggetNextAt = s.time + n.intervalSeconds + (r * 2 - 1) * n.intervalJitter;
+}
+
+/** Sells a nugget nobody clicked: sellOres × the value of the ore miners drop at this Depth. */
+function sellNugget(s: SimState): void {
+  const tier = minerTier(s);
+  earn(s, s.settings.nugget.sellOres * itemValue(s, tier));
+  if (s.saleEvents.length < s.settings.maxPopEvents) s.saleEvents.push(tier);
+  s.nuggetStats.sold++;
+}
+
+/** A nugget past its wait sells; when none waits and its time has come, the next one lands. */
+export function updateNugget(s: SimState): void {
+  if (s.nugget && s.time >= s.nugget.expiresAt) {
+    sellNugget(s);
+    s.nugget = null;
+    scheduleNugget(s);
+  }
+  if (!s.nugget && s.time >= s.nuggetNextAt) {
+    s.nugget = { landedAt: s.time, expiresAt: s.time + s.settings.nugget.waitSeconds };
+    s.nuggetStats.landed++;
+  }
+}
+
+/** True while a nugget waits and can be clicked. */
+export function nuggetClickable(s: SimState): boolean {
+  return s.nugget !== null && s.time < s.nugget.expiresAt;
+}
+
+/** Click the nugget: boostSeconds of double miner rate (a new click restarts it). False when none waits. */
+export function clickNugget(s: SimState): boolean {
+  if (!nuggetClickable(s)) return false;
+  s.nugget = null;
+  s.nuggetBoostUntil = s.time + s.settings.nugget.boostSeconds;
+  s.nuggetStats.clicked++;
+  scheduleNugget(s);
+  return true;
+}
+
+/** Charm slots and what each may hold. Swaps only while a card overlay is open (a milestone). */
+export function canSwapCharms(s: SimState): boolean {
+  return s.pendingOverlays > 0;
+}
+
+/** Puts charm `id` (or null: empty) in slot `k`. Refused outside a milestone, on a closed slot, or a charm in another slot. */
+export function setCharm(s: SimState, k: number, id: CharmId | null): boolean {
+  if (!canSwapCharms(s) || !Number.isInteger(k) || k < 0 || k >= s.charmSlotsOpen) return false;
+  if (id !== null && (!CHARM_IDS.includes(id) || s.charms.some((c, j) => c === id && j !== k))) return false;
+  s.charms[k] = id;
+  return true;
+}
+
+/** Click to cycle slot `k`: empty, then each charm not in another slot, then empty again. */
+export function cycleCharm(s: SimState, k: number): boolean {
+  const all: (CharmId | null)[] = [null, ...CHARM_IDS];
+  const free = all.filter((c) => c === null || c === s.charms[k] || !s.charms.includes(c));
+  const at = free.indexOf(s.charms[k] ?? null);
+  return setCharm(s, k, free[(at + 1) % free.length]);
 }
 
 /**

@@ -3,8 +3,12 @@ import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
   fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
-  compactorOutput, masteryLevel, Tier, cyclePadFilter, VEIN_IDS, VeinId,
+  compactorOutput, masteryLevel, Tier, cyclePadFilter, VEIN_IDS, VeinId, CHARM_IDS, cycleCharm, canSwapCharms,
 } from '../sim/sim';
+import { CHARM_TEXT, charmSlotOpensAt } from '../sim/charms';
+import { GuideStep, startNewGame } from '../sim/guide';
+import { GuideUi, Rect } from './guideUi';
+import { NuggetUi } from './nuggetUi';
 import { VEIN_TEXT, pickVein, veinRocks } from '../sim/veins';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
@@ -123,7 +127,13 @@ export class MainScene extends Phaser.Scene {
     root: Phaser.GameObjects.Container;
     title: Phaser.GameObjects.Text;
     cards: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text; level: Phaser.GameObjects.Text }[];
+    /** Crystal Charm slots (M15): click to cycle, only while this overlay is up. */
+    charms: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text }[];
   };
+  /** M15: onboarding guide, Geode Nugget, and the charms line in the shop column. */
+  private guide!: GuideUi;
+  private nuggetUi!: NuggetUi;
+  private charmLine!: Phaser.GameObjects.Text;
 
   private smeltBtn!: { box: Phaser.GameObjects.Container; glow: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
   private smeltUi!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
@@ -146,6 +156,8 @@ export class MainScene extends Phaser.Scene {
     this.prefs = defaultPrefs(this.sim.settings);
     this.saving = !new URLSearchParams(location.search).has('fpstest');
     if (this.saving) this.loadSave();
+    // M15: a new save starts with the free pad on the belt and the guide on step 1.
+    if (!this.loadedSave && this.saving) startNewGame(this.sim);
     // A new game follows the OS reduce-motion setting; a save keeps the player's choice.
     if (!this.loadedSave) this.prefs.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     this.bgGfx = this.world(this.add.graphics().setDepth(-10));
@@ -209,6 +221,12 @@ export class MainScene extends Phaser.Scene {
     this.createCards();
     this.createSmelt();
     this.createVeins();
+    this.guide = new GuideUi(this, () => this.sim, () => void this.save());
+    this.nuggetUi = new NuggetUi(this, (o) => this.world(o), () => this.sim, (x, y) => {
+      this.sparks.particleTint = TIER_COLORS[2];
+      this.sparks.emitParticleAt(x, y, this.sim.settings.juice.sparks[2]);
+      void this.save();
+    });
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: CSS.dim })
@@ -292,7 +310,11 @@ export class MainScene extends Phaser.Scene {
       const bx = x0 + i * (tw + 4);
       const bg = this.add.rectangle(bx, 104, tw, 30, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
-        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.shopTab = tab; });
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (!p.leftButtonDown()) return;
+          this.shopTab = tab;
+          this.guide.tabOpened(tab);
+        });
       this.add.text(bx + tw / 2, 119, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
       this.tabButtons.push({ tab, bg });
     });
@@ -322,6 +344,53 @@ export class MainScene extends Phaser.Scene {
       'Click a pad to set which tier it holds; click a Compactor to change its tier.', {
       ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
+    // Crystal Charms (M15): what each slot holds. Swaps happen on the card overlay.
+    this.charmLine = this.add.text(x0, 508, '', { ...FONT, fontSize: '14px', color: CSS.dim, wordWrap: { width: w }, lineSpacing: 3 });
+  }
+
+  /** Charms line in the shop column: the open slots' charms, and when the next slot opens. */
+  private updateCharmLine(): void {
+    const s = this.sim;
+    const parts: string[] = [];
+    for (let k = 0; k < s.charms.length; k++) {
+      if (k < s.charmSlotsOpen) parts.push(s.charms[k] ? CHARM_TEXT[s.charms[k]!].name : 'empty');
+    }
+    const next = s.charmSlotsOpen < s.charms.length ? `next slot at ${formatNumber(charmSlotOpensAt(s, s.charmSlotsOpen))} coins` : '';
+    this.charmLine.setText(`Charms: ${parts.length > 0 ? parts.join(' · ') : 'none yet'}\n${next ? `${next}. ` : ''}Swap them when you pick a card.`);
+  }
+
+  /** Screen rectangle the guide outlines for a step. The world camera is at zoom 1 on a new save (Depth 0). */
+  private guideTarget(step: GuideStep): Rect | null {
+    const s = this.sim;
+    const x0 = LAYOUT.shop.x + 16;
+    const w = LAYOUT.shop.w - 32;
+    const tw = (w - 8) / TABS.length;
+    const tab = (t: ShopTab): Rect => ({ x: x0 + TABS.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
+    const row = (id: UpgradeId): Rect => {
+      const u = UPGRADES.find((x) => x.id === id)!;
+      const k = UPGRADES.filter((x) => x.tab === u.tab).indexOf(u);
+      return { x: x0, y: 150 + k * 76, w, h: 64 };
+    };
+    const inShop = (t: ShopTab, id: UpgradeId) => (this.shopTab === t ? row(id) : tab(t));
+    switch (step) {
+      case 'pop': {
+        const pad = s.pads.find((p) => p.slot !== null);
+        if (!pad) return null;
+        return { x: LAYOUT.beltX - 8, y: slotTop(pad.slot! - 2), w: LAYOUT.beltW + 16, h: LAYOUT.slotH * 3 };
+      }
+      case 'pad': {
+        const k = s.pads.findIndex((p) => p.slot === null);
+        if (k < 0) return inShop('Machines', 'pads');
+        const t = LAYOUT.tray;
+        return { x: t.x + (t.w - LAYOUT.pad.w) / 2, y: 120 - LAYOUT.pad.h / 2, w: LAYOUT.pad.w, h: LAYOUT.pad.h };
+      }
+      case 'miner': return inShop('Miners', 'miners');
+      case 'belt': return inShop('Belt', 'beltSpeed');
+      case 'tabs': {
+        const t = TABS.find((x) => !this.guide.tabsSeen.has(x));
+        return t ? tab(t) : null;
+      }
+    }
   }
 
   private updateShop(): void {
@@ -427,6 +496,7 @@ export class MainScene extends Phaser.Scene {
   /** Test panel reset: a new game with the current settings, saved over the old one. */
   resetGame(): void {
     this.replaceSim(createState(this.sim.settings));
+    startNewGame(this.sim);
     this.paused = false;
     this.saving = true;
     void this.save();
@@ -551,7 +621,33 @@ export class MainScene extends Phaser.Scene {
       root.add([bg, name, text, level]);
       cards.push({ bg, name, text, level });
     }
-    this.cardUi = { root, title, cards };
+    // Crystal Charms (M15): 3 slots under the cards. Click a slot to cycle its charm (only now, at a milestone).
+    const cy = y + ch + 34;
+    const charmTitle = this.add.text(LAYOUT.width / 2, y + ch + 10, 'Charms: click a slot to swap (only at a milestone)', {
+      ...FONT, fontSize: '14px', color: CSS.dim,
+    }).setOrigin(0.5, 0);
+    root.add(charmTitle);
+    const charms = [];
+    for (let i = 0; i < n; i++) {
+      const x = x0 + i * (cw + gap);
+      const chh = 100;
+      const bg = this.add.rectangle(x, cy, cw, chh, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.accent, 0.6)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
+        .on('pointerout', () => bg.setStrokeStyle(2, COLOR.accent, 0.6))
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (!p.leftButtonDown() || !cycleCharm(this.sim, i)) return;
+          console.log(`charm slot ${i + 1}: ${this.sim.charms[i] ?? 'empty'}`);
+          void this.save();
+        });
+      const name = this.add.text(x + cw / 2, cy + 8, '', { ...FONT, fontSize: '15px', color: CSS.accent }).setOrigin(0.5, 0);
+      const text = this.add.text(x + cw / 2, cy + 30, '', {
+        ...FONT, fontSize: '13px', align: 'center', wordWrap: { width: cw - 20 }, color: CSS.text,
+      }).setOrigin(0.5, 0);
+      root.add([bg, name, text]);
+      charms.push({ bg, name, text });
+    }
+    this.cardUi = { root, title, cards, charms };
   }
 
   /** Shows the card overlay (after the return heap is swept in). Returns true while it is up. */
@@ -571,6 +667,23 @@ export class MainScene extends Phaser.Scene {
       c.name.setText(CARD_TEXT[id].name);
       c.text.setText(CARD_TEXT[id].text(s));
       c.level.setText(`Owned ${lv}/${s.settings.cards[id].max}`);
+    });
+    const swap = canSwapCharms(s);
+    this.cardUi.charms.forEach((c, k) => {
+      const open = k < s.charmSlotsOpen;
+      c.bg.input!.enabled = open && swap;
+      c.bg.setAlpha(open ? 1 : 0.4);
+      const id = s.charms[k];
+      if (!open) {
+        c.name.setText(`Slot ${k + 1}: locked`).setColor(CSS.dim);
+        c.text.setText(`Opens at ${formatNumber(charmSlotOpensAt(s, k))} coins`);
+      } else if (!id) {
+        c.name.setText(`Slot ${k + 1}: empty`).setColor(CSS.dim);
+        c.text.setText(`Click to pick one of ${CHARM_IDS.length} charms`);
+      } else {
+        c.name.setText(CHARM_TEXT[id].name).setColor(CSS.accent);
+        c.text.setText(CHARM_TEXT[id].text(s));
+      }
     });
     return true;
   }
@@ -666,7 +779,7 @@ export class MainScene extends Phaser.Scene {
     this.smeltUi.body.setText([
       'Resets: coins, upgrades, pads, Compactors, cards.',
       `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}), Factory Lv ${factoryLevel(s)},`,
-      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout.`,
+      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout, charms.`,
       '',
       'Rewards:',
       `  Cores      ${arrow(p.cores[0], p.cores[1])}  (each: Vault +${Math.round(s.settings.coreBonus * 100)}%, miners +${Math.round(s.settings.coreMinerRate * 100)}%)`,
@@ -1036,6 +1149,10 @@ export class MainScene extends Phaser.Scene {
     this.updateShop();
     this.updateHeap();
     this.updateProgress();
+    this.updateCharmLine();
+    this.nuggetUi.update(this.time.now, this.prefs.reduceMotion);
+    this.guide.update(this.time.now, (step) => this.guideTarget(step), this.shopTab, picking || smelting || s.pendingOffline !== null,
+      this.prefs.reduceMotion);
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
     this.motionText.setText(this.prefs.reduceMotion ? 'Motion reduced' : 'Motion on');
 
