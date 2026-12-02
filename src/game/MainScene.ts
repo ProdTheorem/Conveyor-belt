@@ -1,14 +1,15 @@
 import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
-  SimState, createState, advance, coinsPerSecond, addDebugCoins, placePad, removePad, canPlacePad,
-  padHoldTicks, minersBlocked,
+  SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
+  fillEmpty,
 } from '../sim/sim';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
 import { formatNumber } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
+import { TestPanel } from './TestPanel';
 
 const PAD_COLOR = 0xb48cff;
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
@@ -45,14 +46,13 @@ export class MainScene extends Phaser.Scene {
   private buyMode: BuyMode = 1;
   private shopRows: ShopRow[] = [];
   private tabButtons: { tab: ShopTab; bg: Phaser.GameObjects.Rectangle }[] = [];
-  private modeButtons: { mode: BuyMode; bg: Phaser.GameObjects.Rectangle }[] = [];
+  private modeButtons: { mode: BuyMode; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
   private blockedText!: Phaser.GameObjects.Text;
-  private panel?: Phaser.GameObjects.Container;
-  private fpsText?: Phaser.GameObjects.Text;
-  private speedButtons: { speed: number; bg: Phaser.GameObjects.Rectangle }[] = [];
-  private fpsSamples: number[] = [];
-  /** Dev FPS test only: refill empty slots each frame so all 24 are drawn. */
-  private stressFill = false;
+  private panel?: TestPanel;
+  /** Test panel: refill empty slots each frame (also used by the FPS test). */
+  stressFill = false;
+  /** Test panel: the sim doesn't advance (set after loading a snapshot). */
+  paused = false;
 
   constructor() {
     super('main');
@@ -97,7 +97,7 @@ export class MainScene extends Phaser.Scene {
     this.createShop();
 
     if (import.meta.env.DEV) {
-      this.createTestPanel();
+      this.panel = new TestPanel(this);
       if (new URLSearchParams(location.search).has('fpstest')) this.runFpsTest();
     }
     (window as unknown as { __scene: MainScene }).__scene = this;
@@ -120,8 +120,8 @@ export class MainScene extends Phaser.Scene {
       const bg = this.add.rectangle(bx, 66, 48, 26, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.buyMode = mode; });
-      this.add.text(bx + 24, 79, label, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
-      this.modeButtons.push({ mode, bg });
+      const text = this.add.text(bx + 24, 79, label, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+      this.modeButtons.push({ mode, bg, text });
     });
 
     // Tabs
@@ -165,7 +165,10 @@ export class MainScene extends Phaser.Scene {
     const h = 64;
     const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
     for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN);
-    for (const b of this.modeButtons) b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN);
+    for (const b of this.modeButtons) {
+      b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN);
+      if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
+    }
     for (const r of this.shopRows) {
       const show = r.tab === this.shopTab;
       r.box.setVisible(show);
@@ -194,30 +197,30 @@ export class MainScene extends Phaser.Scene {
     this.blockedText.setText(`Miners blocked ${Math.round(minersBlocked(s) * 100)}%`);
   }
 
-  private createTestPanel(): void {
-    const p = this.add.container(0, LAYOUT.topBarH).setDepth(10).setVisible(false);
-    p.add(this.add.rectangle(0, 0, LAYOUT.testPanel.w, LAYOUT.height - LAYOUT.topBarH, 0x10131a, 0.95).setOrigin(0));
-    p.add(this.add.text(16, 12, 'TEST PANEL (F1)', { ...FONT, fontSize: '14px', color: '#9aa3ad' }));
-    p.add(this.add.text(16, 44, 'Game speed', { ...FONT, fontSize: '13px' }));
-    this.sim.settings.debug.gameSpeeds.forEach((speed, i) => {
-      const bg = this.add.rectangle(16 + i * 82, 66, 74, 32, 0x2a3140).setOrigin(0)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerdown', () => { this.sim.gameSpeed = speed; });
-      p.add(bg);
-      p.add(this.add.text(16 + i * 82 + 37, 82, `${speed}x`, { ...FONT, fontSize: '14px' }).setOrigin(0.5));
-      this.speedButtons.push({ speed, bg });
-    });
-    const add = this.sim.settings.debug.addCoins;
-    p.add(this.add.rectangle(16, 116, 238, 32, 0x2a3140).setOrigin(0)
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', () => addDebugCoins(this.sim)));
-    p.add(this.add.text(16 + 119, 132, `+${formatNumber(add)} coins`, { ...FONT, fontSize: '14px' }).setOrigin(0.5));
-    this.fpsText = this.add.text(16, 168, '', { ...FONT, fontSize: '13px' });
-    p.add(this.fpsText);
-    this.panel = p;
+  /** Test panel: swap in a loaded snapshot. Pad objects are rebuilt to match its pads. */
+  replaceSim(next: SimState): void {
+    for (const r of this.padObjs) r.destroy();
+    this.padObjs = [];
+    this.dragging = null;
+    this.sim = next;
+    this.popStart = new Array(next.slots.length).fill(-Infinity);
+    this.updateSparkConfig();
+  }
 
-    this.input.keyboard!.addCapture('F1');
-    this.input.keyboard!.on('keydown-F1', () => p.setVisible(!p.visible));
+  /** Test panel: a settings value changed. The sim reads it on its next tick; only cached visuals need a refresh. */
+  onSettingChanged(path: string): void {
+    if (path.startsWith('juice.')) this.updateSparkConfig();
+  }
+
+  private updateSparkConfig(): void {
+    const j = this.sim.settings.juice;
+    this.sparks.updateConfig({
+      speed: { min: j.sparkSpeed * 0.4, max: j.sparkSpeed },
+      angle: { min: 0, max: 360 },
+      lifespan: j.sparkLifeMs,
+      scale: { start: 1, end: 0 },
+      emitting: false,
+    });
   }
 
   private makePadObj(index: number): Phaser.GameObjects.Rectangle {
@@ -262,6 +265,7 @@ export class MainScene extends Phaser.Scene {
   private syncPads(): void {
     const s = this.sim;
     while (this.padObjs.length < s.pads.length) this.padObjs.push(this.makePadObj(this.padObjs.length));
+    while (this.padObjs.length > s.pads.length) this.padObjs.pop()!.destroy();
     const t = LAYOUT.tray;
     let k = 0;
     s.pads.forEach((pad, i) => {
@@ -317,8 +321,8 @@ export class MainScene extends Phaser.Scene {
 
   update(_time: number, deltaMs: number): void {
     const s = this.sim;
-    advance(s, deltaMs / 1000);
-    if (this.stressFill) for (let i = 0; i < s.slots.length; i++) if (s.slots[i] === null) s.slots[i] = 0;
+    if (!this.paused) advance(s, deltaMs / 1000);
+    if (this.stressFill) fillEmpty(s);
     this.playPops();
     this.syncPads();
     this.draw();
@@ -328,17 +332,7 @@ export class MainScene extends Phaser.Scene {
 
     this.updateShop();
 
-    if (this.panel) {
-      this.fpsSamples.push(this.game.loop.actualFps);
-      const keep = Math.round(s.settings.debug.fpsAverageSeconds * 60);
-      if (this.fpsSamples.length > keep) this.fpsSamples.shift();
-      const avg = this.fpsSamples.reduce((a, b) => a + b, 0) / this.fpsSamples.length;
-      const items = s.slots.filter((x) => x !== null).length;
-      this.fpsText!.setText(
-        `FPS ${this.game.loop.actualFps.toFixed(0)}  (avg ${avg.toFixed(1)})\nItems on belt ${items}\nTicks ${s.ticks}`,
-      );
-      for (const b of this.speedButtons) b.bg.setFillStyle(b.speed === s.gameSpeed ? 0x2f6b4a : 0x2a3140);
-    }
+    this.panel?.update();
   }
 
   /** Dev only: fill the belt with 6 miners, then log the 10 s FPS average and item count. */
@@ -369,7 +363,7 @@ export class MainScene extends Phaser.Scene {
 
   /** Average of actualFps over the last fpsAverageSeconds (dev/testing). */
   averageFps(): number {
-    return this.fpsSamples.reduce((a, b) => a + b, 0) / Math.max(1, this.fpsSamples.length);
+    return this.panel?.averageFps() ?? 0;
   }
 
   private draw(): void {

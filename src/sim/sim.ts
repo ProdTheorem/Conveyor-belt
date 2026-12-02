@@ -4,6 +4,8 @@ import type { Settings } from './settings';
 /** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond. */
 export type Tier = number;
 
+export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
+
 export interface Miner {
   slot: number;
   /** 0..1. At 1 the miner holds an item and waits for an empty slot. */
@@ -62,6 +64,9 @@ export interface SimState {
   blockedHistory: [number, number][];
   blockedBucket: number;
   minerTickBucket: number;
+  /** Diamonds sold per whole game second, newest last, at most rateWindowSeconds long. */
+  diamondHistory: number[];
+  diamondBucket: number;
 }
 
 export function createState(settings: Settings): SimState {
@@ -90,6 +95,8 @@ export function createState(settings: Settings): SimState {
     blockedHistory: [],
     blockedBucket: 0,
     minerTickBucket: 0,
+    diamondHistory: [],
+    diamondBucket: 0,
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
   for (let i = 0; i < settings.padsStart; i++) s.pads.push({ slot: null, timer: 0 });
@@ -145,7 +152,10 @@ function earn(s: SimState, amount: number): void {
 function sell(s: SimState, tier: Tier): void {
   earn(s, itemValue(s, tier));
   s.itemsSold++;
-  if (tier === s.settings.tierValues.length - 1) s.diamondsSold++;
+  if (tier === s.settings.tierValues.length - 1) {
+    s.diamondsSold++;
+    s.diamondBucket++;
+  }
 }
 
 /** The pad placed on a slot, if any. */
@@ -253,6 +263,9 @@ export function tick(s: SimState): void {
     if (s.rateHistory.length > win) s.rateHistory.shift();
     s.blockedHistory.push([s.blockedBucket, s.minerTickBucket]);
     if (s.blockedHistory.length > win) s.blockedHistory.shift();
+    s.diamondHistory.push(s.diamondBucket);
+    if (s.diamondHistory.length > win) s.diamondHistory.shift();
+    s.diamondBucket = 0;
     s.rateBucket = 0;
     s.blockedBucket = 0;
     s.minerTickBucket = 0;
@@ -288,13 +301,21 @@ export function minersBlocked(s: SimState): number {
   return total > 0 ? blocked / total : 0;
 }
 
-/** Average coins per game second over the rate window. Multiply by gameSpeed for coins per real second. */
-export function coinsPerSecond(s: SimState): number {
-  const h = s.rateHistory;
+function average(h: number[]): number {
   if (h.length === 0) return 0;
   let sum = 0;
   for (const v of h) sum += v;
   return sum / h.length;
+}
+
+/** Average coins per game second over the rate window. Multiply by gameSpeed for coins per real second. */
+export function coinsPerSecond(s: SimState): number {
+  return average(s.rateHistory);
+}
+
+/** Average diamonds sold per game second over the rate window. */
+export function diamondsPerSecond(s: SimState): number {
+  return average(s.diamondHistory);
 }
 
 /** Valid pad slots: 0 to slotCount-2, one machine per slot (a pad may stay on its own slot). */
@@ -320,6 +341,21 @@ export function removePad(s: SimState, index: number): void {
   if (!pad) return;
   pad.slot = null;
   pad.timer = 0;
+}
+
+/** Test panel: puts a tier-`tier` item in `slot`, replacing what was there. It counts as entering a pad. */
+export function spawnItem(s: SimState, tier: Tier, slot: number): boolean {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= s.slots.length) return false;
+  if (!Number.isInteger(tier) || tier < 0 || tier >= s.settings.tierValues.length) return false;
+  s.slots[slot] = tier;
+  s.moved[slot] = false;
+  itemEntered(s, slot);
+  return true;
+}
+
+/** Test panel stress fill: puts an iron in every empty slot. */
+export function fillEmpty(s: SimState): void {
+  for (let i = 0; i < s.slots.length; i++) if (s.slots[i] === null) s.slots[i] = 0;
 }
 
 export function addDebugCoins(s: SimState): void {
