@@ -1,6 +1,6 @@
 // Smelt Down prestige (CLAUDE.md §3). Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt } from './sim';
+import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt, isRock, nextRockSeed } from './sim';
 import { buy, isMaxed } from './shop';
 
 /**
@@ -65,19 +65,24 @@ export function smeltDown(s: SimState): boolean {
   fresh.diamondMoments = s.diamondMoments;
   fresh.factoryLevelKept = s.factoryLevelKept + s.cardsPicked.length;
   fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
+  // M13: a new run gets a new rock seed; its rocks come with the vein the player picks next.
+  fresh.rockSeed = nextRockSeed(s.rockSeed);
+  fresh.rocks = [];
+  fresh.vein = 'normal';
+  fresh.veinPending = true;
   Object.assign(s, fresh);
   return true;
 }
 
-/** A blueprint slot is blocked when another machine (a Compactor) sits there now. */
+/** A blueprint slot is blocked when a rock (M13) or another machine (a Compactor) sits there now. */
 export function blueprintBlocked(s: SimState, slot: number): boolean {
-  return compactorAt(s, slot) !== undefined;
+  return isRock(s, slot) || compactorAt(s, slot) !== undefined;
 }
 
-/** Blueprint slots that don't hold a pad yet. */
+/** Blueprint slots that don't hold a pad yet. Rock slots are left out: a rock stays for the whole run. */
 export function blueprintMissing(s: SimState): number[] {
-  if (!s.blueprint) return [];
-  return s.blueprint.filter((slot) => !s.pads.some((p) => p.slot === slot));
+  if (!s.blueprint || s.veinPending) return [];
+  return s.blueprint.filter((slot) => !isRock(s, slot) && !s.pads.some((p) => p.slot === slot));
 }
 
 /**

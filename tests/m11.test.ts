@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { createState, tick, SimState, DiamondMoment } from '../src/sim/sim';
 import { smeltDown } from '../src/sim/smelt';
 import { goOffline, collectOffline, heapNuggets } from '../src/sim/offline';
@@ -22,7 +23,7 @@ function drain(s: SimState): DiamondMoment[] {
 
 describe('M11: Diamond Moment', () => {
   it('(T) triggers exactly at the session\'s first diamond and at 1K, 10K, 100K and 1M, never twice', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     const fired: DiamondMoment[] = [];
     while (s.diamondsSold < 1_000_050) {
       sellDiamond(s);
@@ -38,7 +39,7 @@ describe('M11: Diamond Moment', () => {
   }, 60_000);
 
   it('(T) a new session fires its first diamond once; a threshold already passed never fires again', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const s = createState(st, 2);
     s.diamondsSold = 1000; // passed 1K in an earlier session
     const { state } = loadGame(st, saveJson(s, defaultPrefs(st), 0), 1000);
@@ -49,14 +50,14 @@ describe('M11: Diamond Moment', () => {
   });
 
   it('(T) the session\'s first diamond landing on a threshold is one moment', () => {
-    const s = createState(defaultSettings(), 3);
+    const s = createState(openSettings(), 3);
     s.diamondsSold = 9999;
     sellDiamond(s);
     expect(drain(s)).toEqual([{ diamondsSold: 10_000, threshold: 10_000, first: true }]);
   });
 
   it('(T) Smelt Down is not a new session and never re-fires a threshold', () => {
-    const s = createState(defaultSettings(), 4);
+    const s = createState(openSettings(), 4);
     s.diamondsSold = 999;
     sellDiamond(s);
     expect(drain(s)).toHaveLength(1);
@@ -67,7 +68,7 @@ describe('M11: Diamond Moment', () => {
   });
 
   it('(T) offline pile diamonds never trigger a moment (they are not belt-sold)', () => {
-    const s = createState(defaultSettings(), 5);
+    const s = createState(openSettings(), 5);
     s.offlineDiamondHistory = new Array(60).fill(1);
     s.offlineCoinHistory = new Array(60).fill(10);
     goOffline(s, 3600);
@@ -79,7 +80,7 @@ describe('M11: Diamond Moment', () => {
 
 describe('M11: return heap', () => {
   it('(T) the heap grows with hours away, between minNuggets and maxNuggets', () => {
-    const s = createState(defaultSettings(), 6);
+    const s = createState(openSettings(), 6);
     const h = s.settings.heap;
     expect(heapNuggets(s, 60)).toBe(h.minNuggets);
     expect(heapNuggets(s, 3 * 3600)).toBe(3 * h.nuggetsPerHour);
@@ -90,7 +91,7 @@ describe('M11: return heap', () => {
 
 describe('M11: save v6 (reduce motion)', () => {
   it('(T) a v5 save migrates with reduce motion off; the setting round-trips', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const s = createState(st, 7);
     const d = JSON.parse(saveJson(s, defaultPrefs(st), 0));
     delete d.reduceMotion;

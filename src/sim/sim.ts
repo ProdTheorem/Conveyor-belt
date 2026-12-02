@@ -24,7 +24,17 @@ export interface Pad {
   slot: number | null;
   /** Ticks left to hold. Reset to padHoldTicks when an item enters or a merge lands. */
   timer: number;
+  /** Tier filter (M13): null holds any tier, otherwise only items of this tier. */
+  filter: Tier | null;
 }
+
+/**
+ * Vein (M13): picked after each Smelt Down. "normal" is the first run (and saves from before M13):
+ * settings.rocks.count rocks. Rich: more rocks, +value. Wide: no rocks. Strange: free random cards.
+ */
+export const VEIN_IDS = ['rich', 'wide', 'strange'] as const;
+export type VeinId = (typeof VEIN_IDS)[number];
+export type Vein = 'normal' | VeinId;
 
 /**
  * Compactor (CLAUDE.md §3): items of its tier are absorbed on entering its slot and don't take it up.
@@ -116,6 +126,14 @@ export interface SimState {
   factoryLevelKept: number;
   /** Pad slots placed at the last Smelt Down, for "Restore last layout". Null before the first one. */
   blueprint: number[] | null;
+  /** Rocks (M13): sorted belt slots that block machines (items pass over them). Derived from rockSeed. */
+  rocks: number[];
+  /** This run's rock seed (saved). The next run's seed follows from it. */
+  rockSeed: number;
+  /** This run's vein. */
+  vein: Vein;
+  /** True from a Smelt Down until a vein is picked (the game pauses on the vein overlay). */
+  veinPending: boolean;
   /** Seeded RNG state for card offers. */
   rngState: number;
   /** Seeded RNG state for the pop-skip card (kept apart so play never changes the offers). */
@@ -176,6 +194,10 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     cardsPicked: [],
     factoryLevelKept: 0,
     blueprint: null,
+    rocks: [],
+    rockSeed: firstRockSeed(seed),
+    vein: 'normal',
+    veinPending: false,
     rngState: seed >>> 0,
     popRngState: (seed ^ 0x9e3779b9) >>> 0,
     pendingOverlays: 0,
@@ -198,8 +220,62 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     offlineDiamondHistory: [],
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
-  for (let i = 0; i < settings.padsStart; i++) s.pads.push({ slot: null, timer: 0 });
+  for (let i = 0; i < settings.padsStart; i++) s.pads.push(newPad());
+  s.rocks = generateRocks(settings, s.rockSeed, veinRockCount(settings, 'normal'));
   return s;
+}
+
+export function newPad(): Pad {
+  return { slot: null, timer: 0, filter: null };
+}
+
+/** The first run's rock seed: a hash of the game seed, so rocks never shift the card offers. */
+export function firstRockSeed(seed: number): number {
+  return (Math.imul((seed ^ 0x85ebca6b) >>> 0, 0xc2b2ae35) ^ 0x27d4eb2f) >>> 0;
+}
+
+/** The next run's rock seed, drawn from this run's. */
+export function nextRockSeed(seed: number): number {
+  const [r] = rng(seed);
+  return Math.floor(r * 4294967296) >>> 0;
+}
+
+/** Rocks a vein brings. */
+export function veinRockCount(settings: Settings, vein: Vein): number {
+  return vein === 'normal' ? settings.rocks.count : settings.veins[vein].rocks;
+}
+
+/**
+ * Rock slots for a seed (M13): `count` machine slots (0 to slotCount-2) off the miner slots, at least
+ * rocks.minInBottom of them in slots bottomFrom..bottomTo. The same seed and count always give the same rocks.
+ */
+export function generateRocks(settings: Settings, seed: number, count: number): number[] {
+  const r = settings.rocks;
+  const miners = new Set(settings.minerSlots);
+  const free: number[] = [];
+  for (let i = 0; i <= settings.slotCount - 2; i++) if (!miners.has(i)) free.push(i);
+  const n = Math.min(Math.max(0, Math.floor(count)), free.length);
+  const out: number[] = [];
+  let state = seed >>> 0;
+  const take = (pool: number[]) => {
+    const [x, next] = rng(state);
+    state = next;
+    const slot = pool[Math.floor(x * pool.length)];
+    out.push(slot);
+    free.splice(free.indexOf(slot), 1);
+  };
+  for (let k = 0; k < Math.min(r.minInBottom, n); k++) {
+    const bottom = free.filter((i) => i >= r.bottomFrom && i <= r.bottomTo);
+    if (bottom.length === 0) break;
+    take(bottom);
+  }
+  while (out.length < n) take(free);
+  return out.sort((a, b) => a - b);
+}
+
+/** True when a rock sits on this slot. */
+export function isRock(s: SimState, slot: number): boolean {
+  return s.rocks.includes(slot);
 }
 
 /** Times card `id` has been picked. */
@@ -292,7 +368,12 @@ export function itemValue(s: SimState, tier: Tier): number {
   const vault = st.vaultMultiplier * Math.pow(c.vault.bonus, cardLevel(s, 'vault'));
   // "Base ore value" card: the tier miners drop at this Depth.
   const ore = tier === minerTier(s) ? Math.pow(c.ironValue.bonus, cardLevel(s, 'ironValue')) : 1;
-  return st.tierValues[tier] * ore * vault * (1 + st.coreBonus * s.cores);
+  return st.tierValues[tier] * ore * vault * (1 + st.coreBonus * s.cores) * veinValue(s);
+}
+
+/** Item value multiplier from the vein: Rich adds veins.rich.value. */
+export function veinValue(s: SimState): number {
+  return s.vein === 'rich' ? 1 + s.settings.veins.rich.value : 1;
 }
 
 /** Lifetime coins needed for milestone n (0-based): the listed ones, then ×milestoneGrowth each. */
@@ -356,10 +437,12 @@ export function padAt(s: SimState, slot: number): Pad | undefined {
  * up into a third). A higher tier there means the run can never reach three, so the pad lets go: holding it
  * jammed the belt behind a wall of capped items.
  */
-function padHolds(s: SimState, pad: Pad, slot: number): boolean {
+export function padHolds(s: SimState, pad: Pad, slot: number): boolean {
   const slots = s.slots;
   const t = slots[slot];
   if (pad.timer <= 0 || t === null || t >= s.tierCap) return false;
+  // M13 tier filter: a filtered pad never holds another tier.
+  if (pad.filter !== null && t !== pad.filter) return false;
   for (let j = slot - 1; j >= 0; j--) {
     const b = slots[j];
     if (b === null) return true;
@@ -574,9 +657,13 @@ export function diamondsPerSecond(s: SimState): number {
   return average(s.diamondHistory);
 }
 
-/** Machine slots: 0 to slotCount-2, one machine (pad or Compactor) per slot. `self` may stay on its own slot. */
+/**
+ * Machine slots: 0 to slotCount-2, one machine (pad or Compactor) per slot, never on a rock (M13).
+ * `self` may stay on its own slot.
+ */
 function slotFree(s: SimState, slot: number, self: Pad | Compactor): boolean {
   if (!Number.isInteger(slot) || slot < 0 || slot > s.settings.slotCount - 2) return false;
+  if (isRock(s, slot)) return false;
   const pad = padAt(s, slot);
   const comp = compactorAt(s, slot);
   return (!pad || pad === self) && (!comp || comp === self);
@@ -644,6 +731,30 @@ export function cycleCompactorTier(s: SimState, index: number): boolean {
   if (!c || tiers.length === 0) return false;
   const k = tiers.indexOf(c.tier);
   return setCompactorTier(s, index, tiers[(k + 1) % tiers.length]);
+}
+
+/** Tiers a pad filter can be set to: null (any), then each tier a pad can hold (below the cap). */
+export function padFilters(s: SimState): (Tier | null)[] {
+  const out: (Tier | null)[] = [null];
+  for (let t = 0; t < s.tierCap; t++) out.push(t);
+  return out;
+}
+
+/** Sets pad `index`'s tier filter. Refused for a tier it could never hold. */
+export function setPadFilter(s: SimState, index: number, filter: Tier | null): boolean {
+  const pad = s.pads[index];
+  if (!pad || !padFilters(s).includes(filter)) return false;
+  pad.filter = filter;
+  return true;
+}
+
+/** Click to cycle: any, iron, copper, ... up to the tier below the cap, then any again. */
+export function cyclePadFilter(s: SimState, index: number): boolean {
+  const pad = s.pads[index];
+  if (!pad) return false;
+  const all = padFilters(s);
+  const k = all.indexOf(pad.filter);
+  return setPadFilter(s, index, all[(k + 1) % all.length]);
 }
 
 /** Test panel: puts a tier-`tier` item in `slot`, replacing what was there. It counts as entering a pad. */

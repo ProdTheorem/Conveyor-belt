@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { CARD_IDS, CardId, createState, placePad, placeCompactor, tick, addDebugCoins, SimState } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { applyCard, availableCards, cardMaxed, currentOffer, pickCard } from '../src/sim/cards';
@@ -23,7 +24,7 @@ function coinsPerSec(s: SimState, warm = 30, secs = 300): number {
 }
 
 function fresh(seed = 7): SimState {
-  return createState(defaultSettings(), seed);
+  return createState(openSettings(), seed);
 }
 
 /** 1 miner, no pads used: all iron. The belt is a few levels up, so the miner is under the supply cap. */
@@ -174,7 +175,7 @@ describe('M6 cards', () => {
     addDebugCoins(s);
     const offer = [...currentOffer(s)!];
     const json = saveJson(s, defaultPrefs(s.settings), 0);
-    const { state } = loadGame(defaultSettings(), json, 1000);
+    const { state } = loadGame(openSettings(), json, 1000);
     expect(currentOffer(state)).toEqual(offer);
     pickCard(s, 2);
     pickCard(state, 2);
@@ -190,7 +191,7 @@ describe('M6 cards', () => {
     delete v1.milestonesReached;
     delete v1.cardOffer;
     expect(migrate(structuredClone(v1)).version).toBe(SAVE_VERSION);
-    const { state } = loadGame(defaultSettings(), JSON.stringify(v1), 1000);
+    const { state } = loadGame(openSettings(), JSON.stringify(v1), 1000);
     expect(state.pendingOverlays).toBe(2);
   });
 

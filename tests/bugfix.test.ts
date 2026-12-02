@@ -1,6 +1,7 @@
 // Fixes from the design review: lost time while open, the miner trap.
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { advance, createState, tick, SimState } from '../src/sim/sim';
 import { buy, costAt, describe as describeUpgrade, level, quote, supplyFull } from '../src/sim/shop';
 import { applyCard } from '../src/sim/cards';
@@ -13,7 +14,7 @@ function run(s: SimState, seconds: number): void {
 
 describe('time is not lost while the game is open', () => {
   it('a 30 s stall runs every tick (not just the 200 per frame)', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     st.beltSpeed = 20; // 600 ticks in 30 s, past the 200-per-frame cap
     st.beltSpeedCap = 20;
     const a = createState(st, 7);
@@ -25,7 +26,7 @@ describe('time is not lost while the game is open', () => {
   });
 
   it('a 1 h sleep goes to the welcome-back pile, like closing the game', () => {
-    const s = createState(defaultSettings(), 7);
+    const s = createState(openSettings(), 7);
     run(s, 90);
     const expected = offlineReward(s, 3600)!;
     expect(resumeAfterGap(s, 3600)).toBe('offline');
@@ -33,7 +34,7 @@ describe('time is not lost while the game is open', () => {
   });
 
   it('a clock that went backwards pays nothing', () => {
-    const s = createState(defaultSettings(), 7);
+    const s = createState(openSettings(), 7);
     expect(resumeAfterGap(s, -500)).toBe('none');
     expect(s.pendingOffline).toBeNull();
   });
@@ -41,7 +42,7 @@ describe('time is not lost while the game is open', () => {
 
 describe('miners', () => {
   it('a free miner card does not raise the miner price', () => {
-    const s = createState(defaultSettings(), 7);
+    const s = createState(openSettings(), 7);
     const before = quote(s, 'miners', 1).cost;
     applyCard(s, 'freeMiner');
     expect(s.miners.length).toBe(2);
@@ -51,7 +52,7 @@ describe('miners', () => {
   });
 
   it('card miners still count toward the 6-miner limit', () => {
-    const s = createState(defaultSettings(), 7);
+    const s = createState(openSettings(), 7);
     applyCard(s, 'freeMiner');
     s.coins = 1e12;
     expect(buy(s, 'miners', 'max')).toBe(4);
@@ -60,7 +61,7 @@ describe('miners', () => {
   });
 
   it('the shop says when another miner adds no drops', () => {
-    const s = createState(defaultSettings(), 7);
+    const s = createState(openSettings(), 7);
     s.coins = 1e6;
     buy(s, 'beltSpeed', 1);
     expect(supplyFull(s)).toBe(false); // 1 miner: 1.0 of 1.2 drops/s (belt 2.4 × 0.5)

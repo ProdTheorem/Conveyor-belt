@@ -1,11 +1,13 @@
 // Balance bot (SPEC_PHASE2 M10): plays the whole game on the headless sim, tick by tick, with a simple
 // strategy, and logs every new kind of purchase or choice. Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { CardId, SimState } from './sim';
+import type { CardId, SimState, VeinId } from './sim';
 import {
   createState, tick, placePad, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
   minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, padHoldTicks, diamondsPerSecond, minersBlocked,
+  removePad, isRock, addMiner, beltCap, newPad,
 } from './sim';
+import { pickVein, veinRocks } from './veins';
 import { UpgradeId, buy, costAt, isMaxed, level } from './shop';
 import { currentOffer, pickCard } from './cards';
 import { canSmelt, smeltDown, blueprintMissing, restoreBlueprint } from './smelt';
@@ -48,9 +50,83 @@ export interface BotResult {
 
 const DAY = 86400;
 
-/** Pads go on the slots nearest the Vault; Compactors sit just above them. */
-const PAD_SLOTS = [22, 21, 20, 19, 18, 17];
-const COMPACTOR_SLOTS = [16, 14];
+/** Pads the bot places: a run of this many nearest the Vault. */
+const BOT_PADS = 6;
+
+/** Machine slots without a rock, nearest the Vault first. */
+function openSlots(s: SimState): number[] {
+  const out: number[] = [];
+  for (let i = s.settings.slotCount - 2; i >= 0; i--) if (!isRock(s, i)) out.push(i);
+  return out;
+}
+
+/** Benchmark for layouts: a mid-game belt (6 miners, speed, hold) run for warm-up + measure game seconds. */
+const BENCH = { beltSpeed: 10, padHold: 64, warmSeconds: 60, measureSeconds: 120 };
+const layoutCache = new Map<string, number[]>();
+
+/** Coins earned in the benchmark with pads on `layout`, on this run's rocks and Depth. */
+export function layoutScore(s: SimState, layout: number[]): number {
+  const b = createState(s.settings, 1);
+  b.rocks = [...s.rocks];
+  b.depth = s.depth;
+  b.tierCap = s.settings.tierValues.length - 1;
+  while (b.miners.length < s.settings.minerCountMax) addMiner(b);
+  while (beltSpeed(b) < BENCH.beltSpeed && beltSpeed(b) < beltCap(b)) b.levels.beltSpeed++;
+  b.levels.minerSpeed = 40; // supply-capped: miners drop as fast as the belt allows
+  b.levels.padHold = Math.max(0, Math.ceil((BENCH.padHold - s.settings.padHoldTicks) / s.settings.padHoldStep));
+  b.pads = layout.map(() => newPad());
+  layout.forEach((slot, i) => placePad(b, i, slot));
+  const warm = b.time + BENCH.warmSeconds;
+  while (b.time < warm) tick(b);
+  const coins = b.lifetimeCoins;
+  const end = b.time + BENCH.measureSeconds;
+  while (b.time < end) tick(b);
+  return b.lifetimeCoins - coins;
+}
+
+/**
+ * The bot's best pad layout (M13): of the runs of BOT_PADS free slots (rocks skipped) from the Vault upward,
+ * the one that earns most in the benchmark. Rocks split a run of pads, so a run higher up the belt can beat
+ * the slots nearest the Vault. Cached per rock layout and Depth.
+ */
+export function botPadLayout(s: SimState): number[] {
+  const key = `${s.rocks.join(',')}|${s.depth}`;
+  const hit = layoutCache.get(key);
+  if (hit) return hit;
+  const open = openSlots(s);
+  let best = open.slice(0, BOT_PADS);
+  let bestScore = -Infinity;
+  for (let k = 0; k + BOT_PADS <= open.length && k <= BOT_PADS; k++) {
+    const layout = open.slice(k, k + BOT_PADS);
+    const score = layoutScore(s, layout);
+    if (score > bestScore * 1.001) { best = layout; bestScore = score; }
+  }
+  layoutCache.set(key, best);
+  return best;
+}
+
+/** Compactor slots: the next free slots above the pads, one slot apart (they were 16 and 14 on an open belt). */
+function compactorSlots(s: SimState): number[] {
+  const pads = new Set(botPadLayout(s));
+  const out: number[] = [];
+  for (const i of openSlots(s)) {
+    if (pads.has(i) || (out.length > 0 && out[out.length - 1] - i < 2)) continue;
+    out.push(i);
+    if (out.length === 2) break;
+  }
+  return out;
+}
+
+/** Rocks in the bottom pad area (rocks.bottomFrom..bottomTo) a vein would bring. */
+function bottomRocks(s: SimState, id: VeinId): number {
+  const r = s.settings.rocks;
+  return veinRocks(s, id).filter((i) => i >= r.bottomFrom && i <= r.bottomTo).length;
+}
+
+/** Vein pick: Rich when its rocks leave the pad area nearly open, otherwise Wide. */
+function chooseVein(s: SimState): VeinId {
+  return bottomRocks(s, 'rich') <= 2 ? 'rich' : 'wide';
+}
 
 /** Card picks, best first. */
 const CARD_PRIORITY: CardId[] = [
@@ -74,7 +150,7 @@ function useful(s: SimState, id: UpgradeId): boolean {
   switch (id) {
     // More miners always help: they share the supply cap, so each drops less often and blocks less.
     case 'miners': return true;
-    case 'pads': return s.pads.length < PAD_SLOTS.length;
+    case 'pads': return s.pads.length < BOT_PADS;
     case 'deepDrill': return minerRateRaw(s) < minerRateCap(s) - 1e-9;
     case 'compactors': return compactorTiers(s).includes(minerTier(s));
     default: return true;
@@ -96,11 +172,17 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
   };
 
   const placeMachines = () => {
+    const layout = botPadLayout(s);
+    // A pad off the layout (restored from a blueprint onto another run's slot) goes back to the tray.
+    s.pads.forEach((p, i) => {
+      if (p.slot !== null && !layout.includes(p.slot)) removePad(s, i);
+    });
     s.pads.forEach((p, i) => {
       if (p.slot !== null) return;
-      const free = PAD_SLOTS.find((slot) => !s.pads.some((q) => q.slot === slot));
+      const free = layout.find((slot) => !s.pads.some((q) => q.slot === slot));
       if (free !== undefined) placePad(s, i, free);
     });
+    const compSlots = compactorSlots(s);
     const tier = minerTier(s);
     const ok = compactorTiers(s).includes(tier);
     s.compactors.forEach((c, i) => {
@@ -109,7 +191,7 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
         return;
       }
       if (c.tier !== tier) setCompactorTier(s, i, tier);
-      if (c.slot === null) placeCompactor(s, i, COMPACTOR_SLOTS[i]);
+      if (c.slot === null && compSlots[i] !== undefined) placeCompactor(s, i, compSlots[i]);
     });
   };
 
@@ -122,7 +204,12 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
     if (canSmelt(s)) {
       smeltDown(s);
       note(`smelt:${s.smelts}`);
-      log.push(`day ${(t / DAY).toFixed(2)}: Smelt Down ${s.smelts} (Depth ${s.depth}, Cores ${s.cores}), diamonds ${Math.floor(s.diamondsSold)}`);
+      const vein = chooseVein(s);
+      const free = pickVein(s, vein) ?? [];
+      note(`vein:${vein}`);
+      for (const c of free) note(`card:${c}`);
+      log.push(`day ${(t / DAY).toFixed(2)}: Smelt Down ${s.smelts} (Depth ${s.depth}, Cores ${s.cores}), diamonds ${Math.floor(s.diamondsSold)}` +
+        `, vein ${vein} rocks ${s.rocks.join(',')}`);
     }
     if (blueprintMissing(s).length > 0 && restoreBlueprint(s).length > 0) note('blueprint');
     // Buy the cheapest useful upgrade (weighted) while it is affordable.

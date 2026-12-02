@@ -3,8 +3,9 @@ import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
   fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
-  compactorOutput, masteryLevel, Tier,
+  compactorOutput, masteryLevel, Tier, cyclePadFilter, VEIN_IDS, VeinId,
 } from '../sim/sim';
+import { VEIN_TEXT, pickVein, veinRocks } from '../sim/veins';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
@@ -125,6 +126,13 @@ export class MainScene extends Phaser.Scene {
   private smeltUi!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
   private smeltOpen = false;
   private blueprintBtn!: { box: Phaser.GameObjects.Container; text: Phaser.GameObjects.Text };
+  /** Vein choice overlay (M13), shown after a Smelt Down. */
+  private veinUi!: { root: Phaser.GameObjects.Container; previews: Phaser.GameObjects.Graphics[] };
+  /** Rush mode (M13): real-time ms of recent pops, and whether the rush look is on now. */
+  private popTimes: number[] = [];
+  private rush = false;
+  /** Pads clicked (not dragged): a click cycles the tier filter. */
+  private padDragged: boolean[] = [];
 
   constructor() {
     super('main');
@@ -196,6 +204,7 @@ export class MainScene extends Phaser.Scene {
     }).setOrigin(0.5).setDepth(7).setVisible(false));
     this.createCards();
     this.createSmelt();
+    this.createVeins();
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: CSS.dim })
@@ -305,7 +314,8 @@ export class MainScene extends Phaser.Scene {
     }
 
     this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
-    this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt. Right-click one to put it back. Click a Compactor to change its tier.', {
+    this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt (not onto rocks). Right-click one to put it back. ' +
+      'Click a pad to set which tier it holds; click a Compactor to change its tier.', {
       ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
   }
@@ -543,7 +553,8 @@ export class MainScene extends Phaser.Scene {
   /** Shows the card overlay (after the return heap is swept in). Returns true while it is up. */
   private updateCards(): boolean {
     const s = this.sim;
-    const offer = s.pendingOffline ? null : currentOffer(s); // cards wait until the heap is swept in
+    // Cards wait until the heap is swept in and the vein is picked.
+    const offer = s.pendingOffline || s.veinPending ? null : currentOffer(s);
     this.cardUi.root.setVisible(offer !== null);
     if (!offer) return false;
     const more = s.pendingOverlays - 1;
@@ -594,7 +605,7 @@ export class MainScene extends Phaser.Scene {
 
     // Confirm dialog
     const dw = 480;
-    const dh = 330;
+    const dh = 360;
     const x = (LAYOUT.width - dw) / 2;
     const y = (LAYOUT.height - dh) / 2;
     const root = this.add.container(0, 0).setDepth(30).setVisible(false);
@@ -657,6 +668,8 @@ export class MainScene extends Phaser.Scene {
       `  Cores      ${arrow(p.cores[0], p.cores[1])}  (each: Vault +${Math.round(s.settings.coreBonus * 100)}%, miners +${Math.round(s.settings.coreMinerRate * 100)}%)`,
       `  Belt cap   ${arrow(p.beltCap[0], p.beltCap[1])} slots/s`,
       `  Depth      ${arrow(p.depth[0], p.depth[1])}  (miners drop ${TIER_NAMES[p.minerTier[1]]})`,
+      '',
+      'Then pick a vein for the new run: Rich, Wide or Strange.',
     ]);
     return true;
   }
@@ -675,6 +688,7 @@ export class MainScene extends Phaser.Scene {
   replaceSim(next: SimState): void {
     for (const r of this.padObjs) r.destroy();
     this.padObjs = [];
+    this.padDragged = [];
     this.dragging = null;
     for (const o of this.compObjs) { o.box.destroy(); o.label.destroy(); }
     this.compObjs = [];
@@ -705,10 +719,20 @@ export class MainScene extends Phaser.Scene {
       .setStrokeStyle(2, PAD_COLOR).setDepth(2)
       .setInteractive({ useHandCursor: true, draggable: true }));
     r.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      this.padDragged[index] = false;
       if (p.rightButtonDown() && this.sim.pads[index].slot !== null) removePad(this.sim, index);
+    });
+    // A click (no drag) cycles the tier filter: any, iron, copper, ... (M13).
+    r.on('pointerup', (p: Phaser.Input.Pointer) => {
+      if (p.button !== 0 || this.padDragged[index]) return;
+      if (!cyclePadFilter(this.sim, index)) return;
+      const f = this.sim.pads[index].filter;
+      console.log(`pad ${index}: holds ${f === null ? 'any tier' : `${TIER_NAMES[f]} only`}`);
+      void this.save();
     });
     r.on('dragstart', (p: Phaser.Input.Pointer) => {
       if (p.rightButtonDown()) return;
+      this.padDragged[index] = true;
       const origin = this.sim.pads[index].slot;
       removePad(this.sim, index); // dragging a pad away releases its item
       this.dragging = { index, origin };
@@ -748,6 +772,9 @@ export class MainScene extends Phaser.Scene {
     let k = 0;
     s.pads.forEach((pad, i) => {
       const r = this.padObjs[i];
+      // A filtered pad wears its tier's colour.
+      const c = pad.filter === null ? PAD_COLOR : TIER_COLORS[pad.filter];
+      r.setStrokeStyle(pad.filter === null ? 2 : 3, c).setFillStyle(c, pad.filter === null ? 0.18 : 0.3);
       if (this.dragging?.index === i) return;
       if (pad.slot !== null) r.setPosition(LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(pad.slot) + LAYOUT.slotH / 2);
       else r.setPosition(t.x + t.w / 2, 120 + k++ * (LAYOUT.pad.h + 8));
@@ -832,8 +859,15 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const j = s.settings.juice;
     const now = this.visualNow;
+    this.updateRush(s.popEvents.length);
+    let chains = 0;
     for (let e = 0; e < s.popEvents.length; e++) {
       const ev = s.popEvents[e];
+      // Rush: chained sparks run from the last pop to this one (a few per frame).
+      if (this.rush && e > 0 && chains < s.settings.rush.maxChainsPerFrame) {
+        chains++;
+        this.chainSparks(s.popEvents[e - 1].slot, ev.slot, ev.tier);
+      }
       const realNow = performance.now();
       this.popChain = realNow - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain + 1;
       this.lastPopMs = realNow;
@@ -849,6 +883,35 @@ export class MainScene extends Phaser.Scene {
       if (audible) this.popSound(hz);
     }
     s.popEvents.length = 0;
+  }
+
+  /**
+   * Rush mode (M13): above rush.popsPerSecond pops per real second, gems render as a glowing stream with
+   * chained sparks. Off with reduce motion, and off while the frame rate is below rush.minFps.
+   */
+  private updateRush(pops: number): void {
+    const r = this.sim.settings.rush;
+    const now = performance.now();
+    for (let k = 0; k < pops; k++) this.popTimes.push(now);
+    while (this.popTimes.length > 0 && now - this.popTimes[0] > r.windowMs) this.popTimes.shift();
+    const rate = (this.popTimes.length * 1000) / r.windowMs;
+    const fpsOk = this.game.loop.actualFps >= r.minFps;
+    const on = rate > r.popsPerSecond && !this.prefs.reduceMotion && fpsOk;
+    if (on !== this.rush) {
+      console.log(`rush: ${on ? 'on' : 'off'} (${rate.toFixed(0)} pops/s, ${this.game.loop.actualFps.toFixed(0)} FPS` +
+        `${this.prefs.reduceMotion ? ', reduce motion' : ''})`);
+      this.rush = on;
+    }
+  }
+
+  /** A short line of sparks between two pop slots. */
+  private chainSparks(from: number, to: number, tier: Tier): void {
+    const n = this.sim.settings.rush.chainSparks;
+    const x = LAYOUT.beltX + LAYOUT.beltW / 2;
+    const y0 = slotTop(from) + LAYOUT.slotH / 2;
+    const y1 = slotTop(to) + LAYOUT.slotH / 2;
+    this.sparks.particleTint = TIER_COLORS[tier];
+    for (let k = 1; k <= n; k++) this.sparks.emitParticleAt(x, y0 + ((y1 - y0) * k) / (n + 1), 1);
   }
 
   /**
@@ -932,7 +995,7 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     // A card overlay pauses the game until a card is picked.
     const picking = this.updateCards();
-    const smelting = this.updateSmelt();
+    const smelting = this.updateSmelt() || this.updateVeins();
     // The Mac slept or the window stalled: pay the gap instead of dropping it.
     const now = Date.now();
     const gap = (now - this.lastWallMs) / 1000;
@@ -1062,6 +1125,9 @@ export class MainScene extends Phaser.Scene {
       g.fillRect(LAYOUT.miner.x + 4, y + LAYOUT.slotH - 6, (LAYOUT.miner.w - 8) * Math.min(1, m.progress), 3);
     }
 
+    // Rocks (M13): lumps across the belt. Machines can't go here; items roll over them.
+    for (const slot of s.rocks) this.drawRock(g, LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(slot) + LAYOUT.slotH / 2, 1, slot);
+
     // Tray background
     const tr = LAYOUT.tray;
     g.fillStyle(COLOR.rings, 0.85);
@@ -1079,6 +1145,18 @@ export class MainScene extends Phaser.Scene {
     const now = this.visualNow;
     const frac = Math.min(1, Math.max(0, s.acc));
     const mastery = TIER_COLORS.map((_, t) => masteryLevel(s, t));
+    // Rush (M13): a glowing stream joins neighbouring gems down the belt.
+    if (this.rush) {
+      const r = s.settings.rush;
+      const cx = LAYOUT.beltX + LAYOUT.beltW / 2;
+      const yAt = (i: number) => slotTop(i) + LAYOUT.slotH / 2 + (s.moved[i] ? (frac - 1) * LAYOUT.slotH : 0);
+      for (let i = 0; i < n - 1; i++) {
+        const a = s.slots[i];
+        const b = s.slots[i + 1];
+        if (a === null || b === null) continue;
+        gg.lineStyle(r.streamWidth, TIER_COLORS[Math.max(a, b)], r.streamAlpha).lineBetween(cx, yAt(i), cx, yAt(i + 1));
+      }
+    }
     const outline = [COLOR.dim, COLOR.text, COLOR.accent];
     for (let i = 0; i < n; i++) {
       const t = s.slots[i];
@@ -1123,6 +1201,93 @@ export class MainScene extends Phaser.Scene {
       ig.fillRect(LAYOUT.beltX + LAYOUT.beltW + 8, slotTop(p.slot) + 2 + (LAYOUT.slotH - 4) * (1 - frac2), 3,
         (LAYOUT.slotH - 4) * frac2);
     }
+  }
+
+  /** A rock: an irregular lump a little wider than the belt, stable per slot. */
+  private drawRock(g: Phaser.GameObjects.Graphics, cx: number, cy: number, scale: number, seed: number): void {
+    const pts = [];
+    const k = 8;
+    for (let i = 0; i < k; i++) {
+      const a = (i / k) * Math.PI * 2;
+      const r = (0.8 + 0.25 * hash01(seed * 13 + i)) * scale;
+      pts.push({ x: cx + Math.cos(a) * 26 * r, y: cy + Math.sin(a) * 10 * r });
+    }
+    g.fillStyle(COLOR.rails).fillPoints(pts, true);
+    g.lineStyle(1.5, COLOR.dim, 0.8).strokePoints(pts, true);
+    g.fillStyle(COLOR.dim, 0.35).fillEllipse(cx - 6 * scale, cy - 3 * scale, 12 * scale, 4 * scale);
+  }
+
+  /** Vein choice (M13): after a Smelt Down, pick Rich, Wide or Strange. Each shows its rocks for this run. */
+  private createVeins(): void {
+    const cw = 240;
+    const ch = 330;
+    const gap = 24;
+    const y = (LAYOUT.height - ch) / 2 + 20;
+    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, COLOR.background, 0.85).setOrigin(0).setInteractive();
+    const title = this.add.text(LAYOUT.width / 2, y - 60, 'Pick a vein for the new run', { ...FONT, fontSize: '24px' }).setOrigin(0.5, 0);
+    root.add([dim, title]);
+    const previews: Phaser.GameObjects.Graphics[] = [];
+    const x0 = (LAYOUT.width - (VEIN_IDS.length * cw + (VEIN_IDS.length - 1) * gap)) / 2;
+    VEIN_IDS.forEach((id, i) => {
+      const x = x0 + i * (cw + gap);
+      const bg = this.add.rectangle(x, y, cw, ch, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.rails)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
+        .on('pointerout', () => bg.setStrokeStyle(2, COLOR.rails))
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (!p.leftButtonDown()) return;
+          const cards = pickVein(this.sim, id as VeinId);
+          if (!cards) return;
+          bg.setStrokeStyle(2, COLOR.rails);
+          console.log(`vein: ${id}, rocks ${this.sim.rocks.join(', ') || 'none'}` +
+            (cards.length ? `, free cards ${cards.map((c) => CARD_TEXT[c].name).join(', ')}` : ''));
+          void this.save();
+        });
+      const name = this.add.text(x + cw / 2, y + 22, VEIN_TEXT[id as VeinId].name, { ...FONT, fontSize: '20px', color: TIER_CSS[2] }).setOrigin(0.5, 0);
+      const text = this.add.text(x + cw / 2, y + 62, VEIN_TEXT[id as VeinId].text(this.sim), {
+        ...FONT, fontSize: '15px', align: 'center', wordWrap: { width: cw - 32 },
+      }).setOrigin(0.5, 0);
+      text.setData('vein', id);
+      const g = this.add.graphics();
+      previews.push(g);
+      root.add([bg, name, text, g]);
+    });
+    this.veinUi = { root, previews };
+  }
+
+  /** Shows the vein overlay while a vein choice waits. Returns true while it is up (the game pauses). */
+  private updateVeins(): boolean {
+    const s = this.sim;
+    const show = s.veinPending && !this.smeltOpen;
+    if (show !== this.veinUi.root.visible) {
+      this.veinUi.root.setVisible(show);
+      if (show) this.drawVeinPreviews();
+    }
+    return show;
+  }
+
+  /** A small belt per vein with its rocks for this run (the run's rock seed is fixed, so it is exact). */
+  private drawVeinPreviews(): void {
+    const s = this.sim;
+    const cw = 240;
+    const gap = 24;
+    const ch = 330;
+    const y = (LAYOUT.height - ch) / 2 + 20 + 120;
+    const x0 = (LAYOUT.width - (VEIN_IDS.length * cw + (VEIN_IDS.length - 1) * gap)) / 2;
+    const slotH = 8;
+    VEIN_IDS.forEach((id, i) => {
+      const g = this.veinUi.previews[i];
+      g.clear();
+      const cx = x0 + i * (cw + gap) + cw / 2;
+      const rocks = new Set(veinRocks(s, id as VeinId));
+      g.fillStyle(COLOR.belt).fillRect(cx - 8, y, 16, slotH * s.slots.length);
+      g.lineStyle(1, COLOR.rails).strokeRect(cx - 8, y, 16, slotH * s.slots.length);
+      for (let k = 0; k < s.slots.length; k++) {
+        if (s.settings.minerSlots.includes(k)) g.fillStyle(COLOR.dim, 0.5).fillRect(cx - 22, y + k * slotH + 1, 10, slotH - 2);
+        if (rocks.has(k)) this.drawRock(g, cx, y + k * slotH + slotH / 2, 0.42, k);
+      }
+    });
   }
 
   /** Camera zoom (M12): the world zooms out a little with each Depth; the UI stays put. */

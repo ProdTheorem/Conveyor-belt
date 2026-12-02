@@ -1,6 +1,6 @@
 // Cards (CLAUDE.md §3): milestone overlays, seeded pick-1-of-3 offers. Pure simulation: never import Phaser here.
 import type { CardId, SimState } from './sim';
-import { CARD_IDS, addMiner, beltCap, beltSpeed, cardLevel, compactorNeed, milestoneAt, rng } from './sim';
+import { CARD_IDS, addMiner, newPad, beltCap, beltSpeed, cardLevel, compactorNeed, milestoneAt, rng } from './sim';
 import { offlineCapHours, factoryLevel } from './offline';
 
 export { factoryLevel };
@@ -73,7 +73,7 @@ export function applyCard(s: SimState, id: CardId): void {
   if (id === 'freeMiner') {
     for (let k = 0; k < c.freeMiner.bonus && s.miners.length < s.settings.minerCountMax; k++) addMiner(s);
   } else if (id === 'freePad') {
-    for (let k = 0; k < c.freePad.bonus && s.pads.length < s.settings.padsMax; k++) s.pads.push({ slot: null, timer: 0 });
+    for (let k = 0; k < c.freePad.bonus && s.pads.length < s.settings.padsMax; k++) s.pads.push(newPad());
   }
 }
 

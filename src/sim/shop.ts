@@ -1,6 +1,6 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import {
+import { newPad,
   TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
   padHoldTicks, compactorNeed, minerRateBonus,
 } from './sim';
@@ -116,7 +116,7 @@ export function canBuy(s: SimState, id: UpgradeId, mode: BuyMode): boolean {
 function applyLevel(s: SimState, id: UpgradeId): void {
   switch (id) {
     case 'miners': addMiner(s); break;
-    case 'pads': s.pads.push({ slot: null, timer: 0 }); break;
+    case 'pads': s.pads.push(newPad()); break;
     case 'tierUnlock': s.tierCap++; break;
     case 'compactors': s.compactors.push({ slot: null, tier: 0, count: 0 }); break;
     default: s.levels[id]++;

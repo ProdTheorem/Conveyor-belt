@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
+import { openSettings } from './helpers';
 import { createState, pop, masteryLevel, Tier } from '../src/sim/sim';
 import { smeltDown, smeltThreshold } from '../src/sim/smelt';
 import { saveJson, loadGame, defaultPrefs, migrate, SAVE_VERSION } from '../src/sim/save';
@@ -36,7 +37,7 @@ describe('M12: The look', () => {
   });
 
   it('rings change after a Smelt Down: one more ring, in a new hue', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     const a = geodeRings(st, 0, 620, 394);
     const b = geodeRings(st, 1, 620, 394);
     const c = geodeRings(st, 2, 620, 394);
@@ -54,7 +55,7 @@ describe('M12: The look', () => {
   });
 
   it('a Smelt Down in the sim adds a ring', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.diamondsSoldRun = smeltThreshold(s);
     const before = geodeRings(s.settings, s.smelts, 0, 0).length;
     expect(smeltDown(s)).toBe(true);
@@ -62,12 +63,12 @@ describe('M12: The look', () => {
   });
 
   it('camera zoom by Depth: 100%, 95%, 90%, 85%', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     expect([0, 1, 2, 3].map((d) => depthZoom(st, d))).toEqual([1, 0.95, 0.9, 0.85]);
   });
 
   it('a distinct silhouette per tier; glow, size and sparks grow by tier', () => {
-    const st = defaultSettings();
+    const st = openSettings();
     expect(new Set(TIER_SHAPES.map((p) => JSON.stringify(p))).size).toBe(5);
     expect(st.look.glowPx).toEqual([0, 2, 4, 6, 10]);
     expect(st.look.tierSizePx).toEqual([14, 15, 16, 18, 20]);
@@ -75,7 +76,7 @@ describe('M12: The look', () => {
   });
 
   it('tier mastery: merges are counted per tier, outlines at 1K, 10K, 100K', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.tierCap = 4;
     s.slots.fill(null);
     s.slots[21] = 0; s.slots[22] = 0; s.slots[23] = 0;
@@ -89,7 +90,7 @@ describe('M12: The look', () => {
   });
 
   it('mastery is kept through Smelt Down and survives save/load; a v6 save migrates', () => {
-    const s = createState(defaultSettings(), 1);
+    const s = createState(openSettings(), 1);
     s.tierMerges = [1500, 20, 3, 0, 0];
     s.diamondsSoldRun = smeltThreshold(s);
     smeltDown(s);

@@ -33,6 +33,26 @@
     "beltCapMax": 40,
     "depthMax": 3
   },
+  "rocks": {
+    "count": 5,
+    "bottomFrom": 16,
+    "bottomTo": 22,
+    "minInBottom": 1
+  },
+  "veins": {
+    "rich": { "rocks": 7, "value": 0.25 },
+    "wide": { "rocks": 0 },
+    "strange": { "rocks": 5, "cards": 2 }
+  },
+  "rush": {
+    "popsPerSecond": 20,
+    "windowMs": 1000,
+    "minFps": 50,
+    "streamWidth": 10,
+    "streamAlpha": 0.35,
+    "chainSparks": 3,
+    "maxChainsPerFrame": 4
+  },
   "compactor": {
     "need": 6,
     "tierJump": 2,

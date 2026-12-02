@@ -1,10 +1,10 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { OfflineReward, SimState, Tier } from './sim';
-import { createState, checkMilestones } from './sim';
+import type { OfflineReward, SimState, Tier, Vein } from './sim';
+import { createState, checkMilestones, firstRockSeed } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 7;
+export const SAVE_VERSION = 8;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -26,13 +26,18 @@ export interface SaveData {
   tierCap: Tier;
   slots: (Tier | null)[];
   machines: (
-    | { type: 'pad'; slot: number | null; timer: number }
+    | { type: 'pad'; slot: number | null; timer: number; filter: Tier | null }
     | { type: 'compactor'; slot: number | null; tier: Tier; count: number }
   )[];
   miners: { slot: number; progress: number }[];
   cardsPicked: string[];
   factoryLevelKept: number;
   blueprint: number[] | null;
+  /** M13: this run's rock seed, its rocks, its vein, and whether a vein choice is waiting. */
+  rockSeed: number;
+  rocks: number[];
+  vein: Vein;
+  veinPending: boolean;
   rngState: number;
   popRngState: number;
   pendingOverlays: number;
@@ -82,13 +87,17 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     tierCap: s.tierCap,
     slots: [...s.slots],
     machines: [
-      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer })),
+      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer, filter: p.filter })),
       ...s.compactors.map((c) => ({ type: 'compactor' as const, slot: c.slot, tier: c.tier, count: c.count })),
     ],
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
     factoryLevelKept: s.factoryLevelKept,
     blueprint: s.blueprint ? [...s.blueprint] : null,
+    rockSeed: s.rockSeed,
+    rocks: [...s.rocks],
+    vein: s.vein,
+    veinPending: s.veinPending,
     rngState: s.rngState,
     popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
@@ -141,6 +150,16 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   5: (d) => ({ ...d, reduceMotion: false }),
   // v7 (M12 The look): tier mastery merge counts. Earlier merges weren't counted, so they start at 0.
   6: (d) => ({ ...d, tierMerges: [0, 0, 0, 0, 0] }),
+  // v8 (M13 Rocks and pad filters): pads hold any tier. The run in progress has no rocks (its pads may sit
+  // anywhere); the next run's rocks follow from a seed drawn from the save's RNG.
+  7: (d) => ({
+    ...d,
+    machines: d.machines.map((m: any) => (m.type === 'pad' ? { ...m, filter: null } : m)),
+    rockSeed: firstRockSeed(d.rngState),
+    rocks: [],
+    vein: 'normal',
+    veinPending: false,
+  }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -170,13 +189,17 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.pads = [];
   s.compactors = [];
   for (const m of d.machines) {
-    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer });
+    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer, filter: m.filter });
     else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
   }
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
   s.factoryLevelKept = d.factoryLevelKept;
   s.blueprint = d.blueprint ? [...d.blueprint] : null;
+  s.rockSeed = d.rockSeed;
+  s.rocks = [...d.rocks];
+  s.vein = d.vein;
+  s.veinPending = d.veinPending;
   s.popRngState = d.popRngState;
   s.pendingOverlays = d.pendingOverlays;
   s.milestonesReached = d.milestonesReached;
