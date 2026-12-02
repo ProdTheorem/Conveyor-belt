@@ -1,6 +1,6 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { addMiner, beltSpeed, minerRate, minerRateRaw, minerRateCap, supplyCap, padHoldTicks } from './sim';
+import { TIER_NAMES, addMiner, beltSpeed, minerRate, minerRateRaw, minerRateCap, supplyCap, padHoldTicks } from './sim';
 
 export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
@@ -15,8 +15,6 @@ export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'pads', tab: 'Machines', name: 'Pads' },
   { id: 'padHold', tab: 'Machines', name: 'Pad hold' },
 ];
-
-const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
 
 /** Current level of an upgrade (0 = nothing bought). */
 export function level(s: SimState, id: UpgradeId): number {

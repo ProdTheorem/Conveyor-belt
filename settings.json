@@ -46,7 +46,10 @@
   "debug": {
     "gameSpeeds": [1, 10, 100],
     "addCoins": 1000,
-    "fpsAverageSeconds": 10
+    "fpsAverageSeconds": 10,
+    "snapshotSlots": 3,
+    "sliderRangeFactor": 4,
+    "sliderSteps": 200
   },
   "shop": {
     "bulkAmount": 10

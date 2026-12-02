@@ -2,3 +2,4 @@ node_modules/
 dist/
 settings.export.json
 .DS_Store
+snapshots/
