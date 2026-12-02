@@ -7,11 +7,31 @@
   "minerCountMax": 6,
   "minerSlots": [0, 3, 6, 9, 12, 15],
   "tierValues": [1, 4, 16, 64, 256],
+  "tierCapStart": 1,
   "vaultMultiplier": 1,
   "coreBonus": 0.25,
   "rateWindowSeconds": 10,
+  "padHoldTicks": 8,
+  "padsStart": 1,
+  "padsMax": 8,
+  "maxPopEvents": 64,
   "cost": {
-    "miner": { "base": 20, "growth": 4 }
+    "miner": { "base": 20, "growth": 4 },
+    "pad": { "base": 25, "growth": 3 }
+  },
+  "juice": {
+    "popScale": 1.25,
+    "popMs": 120,
+    "semitonesPerMerge": 1,
+    "maxSemitones": 24,
+    "pitchResetMs": 500,
+    "popBaseHz": 440,
+    "popSoundMs": 90,
+    "popVolume": 0.25,
+    "maxSoundsPerFrame": 1,
+    "sparks": [4, 8, 14, 20, 30],
+    "sparkSpeed": 140,
+    "sparkLifeMs": 350
   },
   "debug": {
     "gameSpeeds": [1, 10, 100],

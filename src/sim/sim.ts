@@ -10,12 +10,31 @@ export interface Miner {
   progress: number;
 }
 
+export interface Pad {
+  /** Belt slot, or null while it sits in the tray. */
+  slot: number | null;
+  /** Ticks left to hold. Reset to padHoldTicks when an item enters or a merge lands. */
+  timer: number;
+}
+
+/** A merge that happened this tick, for drawing and sound only. */
+export interface PopEvent {
+  slot: number;
+  tier: Tier;
+}
+
 export interface SimState {
   settings: Settings;
   slots: (Tier | null)[];
   /** True for slots whose item moved in during the last tick (for drawing only). */
   moved: boolean[];
   miners: Miner[];
+  /** Every pad owned: placed ones have a slot, tray ones have slot null. */
+  pads: Pad[];
+  /** Highest tier that merges can make (1 = copper). */
+  tierCap: Tier;
+  /** Merges since the game last drained them (capped at maxPopEvents). */
+  popEvents: PopEvent[];
   coins: number;
   lifetimeCoins: number;
   itemsSold: number;
@@ -40,6 +59,9 @@ export function createState(settings: Settings): SimState {
     slots: new Array(n).fill(null),
     moved: new Array(n).fill(false),
     miners: [],
+    pads: [],
+    tierCap: settings.tierCapStart,
+    popEvents: [],
     coins: 0,
     lifetimeCoins: 0,
     itemsSold: 0,
@@ -54,6 +76,7 @@ export function createState(settings: Settings): SimState {
     rateBucketTime: 0,
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
+  for (let i = 0; i < settings.padsStart; i++) s.pads.push({ slot: null, timer: 0 });
   return s;
 }
 
@@ -78,23 +101,77 @@ function sell(s: SimState, tier: Tier): void {
   if (tier === s.settings.tierValues.length - 1) s.diamondsSold++;
 }
 
-/** One fixed simulation step: Move, Drop, (Pop: M2), (Timers: M2). */
+/** The pad placed on a slot, if any. */
+export function padAt(s: SimState, slot: number): Pad | undefined {
+  for (const p of s.pads) if (p.slot === slot) return p;
+  return undefined;
+}
+
+/** A pad holds while its timer runs, its item is below the cap, and the slot behind is empty or the same tier. */
+function padHolds(s: SimState, pad: Pad, slot: number): boolean {
+  const t = s.slots[slot];
+  if (pad.timer <= 0 || t === null || t >= s.tierCap) return false;
+  const behind = slot > 0 ? s.slots[slot - 1] : null;
+  return behind === null || behind === t;
+}
+
+function itemEntered(s: SimState, slot: number): void {
+  const pad = padAt(s, slot);
+  if (pad) pad.timer = s.settings.padHoldTicks;
+}
+
+/**
+ * Pop: scan i from the bottom slot down to 2. Three of the same tier below the cap
+ * become one item of the next tier in slot i. Repeats passes until nothing merges.
+ * Returns the number of merges.
+ */
+export function pop(s: SimState): number {
+  const slots = s.slots;
+  let total = 0;
+  let merged = true;
+  while (merged) {
+    merged = false;
+    let i = slots.length - 1;
+    while (i >= 2) {
+      const t = slots[i];
+      if (t !== null && t < s.tierCap && slots[i - 1] === t && slots[i - 2] === t) {
+        slots[i] = t + 1;
+        slots[i - 1] = null;
+        slots[i - 2] = null;
+        s.moved[i - 1] = false;
+        s.moved[i - 2] = false;
+        itemEntered(s, i);
+        if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: t + 1 });
+        total++;
+        merged = true;
+        i -= 3;
+      } else {
+        i--;
+      }
+    }
+  }
+  return total;
+}
+
+/** One fixed simulation step: Move, Drop, Pop, Timers. */
 export function tick(s: SimState): void {
   const slots = s.slots;
   const last = slots.length - 1;
   s.moved.fill(false);
 
-  // 1. Move: bottom slot sells, then each item moves down into an empty slot.
+  // 1. Move: bottom slot sells, then each item moves down into an empty slot unless a pad holds it.
   if (slots[last] !== null) {
     sell(s, slots[last]!);
     slots[last] = null;
   }
   for (let i = last - 1; i >= 0; i--) {
-    if (slots[i] !== null && slots[i + 1] === null) {
-      slots[i + 1] = slots[i];
-      slots[i] = null;
-      s.moved[i + 1] = true;
-    }
+    if (slots[i] === null || slots[i + 1] !== null) continue;
+    const pad = padAt(s, i);
+    if (pad && padHolds(s, pad, i)) continue;
+    slots[i + 1] = slots[i];
+    slots[i] = null;
+    s.moved[i + 1] = true;
+    itemEntered(s, i + 1);
   }
 
   // 2. Drop: progress grows by minerRate / beltSpeed per tick, capped at 1.
@@ -104,9 +181,16 @@ export function tick(s: SimState): void {
     if (m.progress >= 1 && slots[m.slot] === null) {
       slots[m.slot] = 0;
       m.progress -= 1;
+      itemEntered(s, m.slot);
     }
     if (m.progress > 1) m.progress = 1;
   }
+
+  // 3. Pop.
+  pop(s);
+
+  // 4. Timers.
+  for (const p of s.pads) if (p.slot !== null && p.timer > 0) p.timer--;
 
   s.ticks++;
   s.time += 1 / s.settings.beltSpeed;
@@ -159,6 +243,48 @@ export function buyMiner(s: SimState): boolean {
   s.coins -= minerCost(s);
   addMiner(s);
   return true;
+}
+
+export function padCost(s: SimState): number {
+  const c = s.settings.cost.pad;
+  return c.base * Math.pow(c.growth, s.pads.length - s.settings.padsStart);
+}
+
+export function canBuyPad(s: SimState): boolean {
+  return s.pads.length < s.settings.padsMax && s.coins >= padCost(s);
+}
+
+/** Buys one pad into the tray. Returns false (and changes nothing) if refused. */
+export function buyPad(s: SimState): boolean {
+  if (!canBuyPad(s)) return false;
+  s.coins -= padCost(s);
+  s.pads.push({ slot: null, timer: 0 });
+  return true;
+}
+
+/** Valid pad slots: 0 to slotCount-2, one machine per slot (a pad may stay on its own slot). */
+export function canPlacePad(s: SimState, index: number, slot: number): boolean {
+  const pad = s.pads[index];
+  if (!pad || !Number.isInteger(slot) || slot < 0 || slot > s.settings.slotCount - 2) return false;
+  const other = padAt(s, slot);
+  return !other || other === pad;
+}
+
+/** Places (or moves) pad `index` onto `slot`. An item already there counts as entering it. */
+export function placePad(s: SimState, index: number, slot: number): boolean {
+  if (!canPlacePad(s, index, slot)) return false;
+  const pad = s.pads[index];
+  pad.slot = slot;
+  pad.timer = s.slots[slot] !== null ? s.settings.padHoldTicks : 0;
+  return true;
+}
+
+/** Sends pad `index` back to the tray (a full refund: the pad stays owned). Releases its item. */
+export function removePad(s: SimState, index: number): void {
+  const pad = s.pads[index];
+  if (!pad) return;
+  pad.slot = null;
+  pad.timer = 0;
 }
 
 export function addDebugCoins(s: SimState): void {
