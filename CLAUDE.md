@@ -1,0 +1,150 @@
+# Motherlode Express (working title)
+
+A simple, original idle factory game: one vertical conveyor belt, miners drop ore, 3 identical items pop into the next tier (iron, copper, gold, emerald, diamond), the Vault sells for coins, the goal is 1,000,000 diamonds. Built by Oscar with Claude Code. Placeholder art only; game mechanics come first. Mood reference: Nodebuster (inspiration only, never copy).
+
+This file is the build spec. Read it fully before every task. Build only the milestone you are asked for.
+
+
+Stack: TypeScript + Phaser 3 + Electron, 1280x720. `npm run dev` runs the game; `npm test` runs vitest. Placeholder shapes, one pop sound.
+Folders: `src/sim/` (pure simulation, no Phaser), `src/game/` (drawing, input), `tests/`. Every number lives in `settings.json`. Tests marked (T) run on the headless sim. The reference machine is Oscar's Mac (model noted in the README).
+
+## 1. Milestones (one AI session each, each playable)
+
+**M1: Flow.** Belt, 1 miner, Vault, coins, coins/s, "Buy miner" button, `settings.json`, number format, F1 panel (speed 1/10/100x, +1K coins, FPS).
+- [ ] (T) 1 miner: items sold per second = 1.0 ±0.05 over 60 s, after a 15 s warm-up.
+- [ ] (T) Miners 2–6 go to slots 3, 6, 9, 12, 15. A 7th purchase is refused.
+- [ ] (T) At 10x game speed, 60 s gives 10x the coins of 1x (±2%).
+- [ ] (T) Format: 999 → "999", 1,234 → "1.23K", 1.5e15 → "1.50Qa".
+- [ ] 55 FPS or more, averaged over 10 s with 24 items, on the reference Mac.
+
+**M2: Pops + pads + juice.** Merge rule, copper cap, pad tray (1 free pad, more to buy), right-click to remove, squash-and-pop, rising pitch, sparks.
+- [ ] (T) Free pad on slot 22, 1 miner: first copper within 15 s.
+- [ ] (T) `pop()` on I,I,I,I in slots 20–23 gives copper in 23 and iron in 20. Six irons give 2 coppers.
+- [ ] (T) A pad releases its item when the slot behind holds a different tier.
+- [ ] (T) Coins/s with 1 pad is at least 1.2x coins/s with 0 pads.
+- [ ] Each chained merge is one semitone higher; the pitch resets after 500 ms (shown in the console log).
+
+**M3: Shop.** Tabs: Miners (count, speed), Belt (speed, tier unlocks), Machines (pads, pad hold). Buttons x1/x10/Max. "Miners blocked X%" stat.
+- [ ] (T) Cost of level n = base × growth^n for every upgrade.
+- [ ] (T) Max buys the most levels you can afford. Coins never go below 0.
+- [ ] (T) 6 miners at rate 10, 4 pads, hold 64: belt speed 5 → 10 raises coins/s by at least 50%.
+- [ ] (T) 6 miners, rate 3, speed 10, 4 pads: hold 16 → 64 takes diamonds/s from 0 to above 0.
+- [ ] Unaffordable rows show at 40% opacity; affordable rows have a glow outline.
+
+**M4: Test panel.** A live slider for each settings key, export to `settings.export.json`, "spawn tier X at slot Y", 3 snapshots, stress fill, diamonds/s readout.
+- [ ] A slider change takes effect on the next tick (shown in the readout).
+- [ ] The exported JSON keys match `settings.json`.
+- [ ] Load a snapshot, then save it: the JSON is identical.
+
+**M5: Save + offline.** Autosave, load, welcome-back pile, time skip (+1h/+8h/+3d), reset.
+- [ ] (T) Save → load → save gives identical JSON, apart from `savedAt`.
+- [ ] (T) +1h pays 0.70 × the 60 s average × 3600 (±1%). +3d pays the capped amount.
+- [ ] (T) Away for 59 s: no screen, no reward.
+- [ ] Collect adds the coins and diamonds. Cards earned appear after Collect.
+
+**M6: Cards.** Progress bar, pick-1-of-3 overlay, 10 cards.
+- [ ] (T) Crossing 2 thresholds at once queues 2 overlays.
+- [ ] (T) Maxed cards are never offered. The same seed gives the same offers.
+- [ ] (T) Each card raises coins/s in its scenario in `tests/cards.test.ts`.
+
+**M7: Compactor + goal.** The Compactor and a "Diamonds X / 1,000,000" counter.
+- [ ] (T) A Compactor set to iron absorbs 6 iron and emits 1 gold. In a saturated scenario, coins/s rises by at least 10%.
+
+**M8: Smelt Down.** A button, a confirm dialog, the rewards.
+- [ ] (T) Coins and upgrades reset. Diamonds sold, Depth, Cores and belt cap are kept.
+- [ ] (T) At Depth 2, miners drop gold.
+
+## 2. Not now
+Splitter, placement preview, factory card, Steam, phone, achievements, music, story, a second belt, cloud saves, focus mode, payments, localisation, real art.
+
+## 3. Mechanic rules
+
+**Layout (px):** Top bar y 0–56. Belt x 600–640. Slot i covers y 72+24i to 96+24i, so slots 0–23 end at y 648. Vault x 560–680, y 656–716. Miners x 520–590, beside their slots. Pad tray x 660–760. Shop x 960–1280. Test panel x 0–280.
+
+**Tick:** `beltSpeed` × game speed ticks per second. Fixed step, at most 200 ticks per frame. The order inside a tick:
+1. **Move:** From slot 23 up to 0. Slot 23 sells to the Vault. Other items move down 1 slot if it is empty (including one emptied this tick), unless a pad holds them.
+2. **Drop:** Miner progress grows by minerRate/beltSpeed per tick, capped at 1. At 1, the miner drops into its slot if it is empty. So a miner drops at most 1 item per tick and holds at most 1.
+3. **Pop:** Scan i from 23 down to 2. If slots i, i−1 and i−2 hold the same tier T, and T is below the unlocked cap, slot i becomes T+1 and the other two empty. Continue from i−3 and repeat passes until nothing merges. In a run of 4, the bottom 3 merge.
+4. **Timers:** Every pad timer goes down by 1.
+
+**Pad (smart):** The timer resets to `padHoldTicks` when an item enters the pad or a merge lands on it. The pad holds its item only while the timer is above 0, the item is below the cap, and the slot behind it is empty or holds the same tier. So it never holds a mixed queue or cuts throughput.
+- **Merge condition:** A pad merges tier-k items when 2 × beltSpeed / r_k ≤ padHoldTicks. Here r_k is the tier-k arrival rate per second. Pads in a row each climb one tier.
+- **Placement:** Any slot 0–22, even an occupied slot or a miner slot. 1 machine per slot. Dragging a pad away releases its item. Right-click refunds 100%.
+
+**Faster belt:** Belt capacity is about beltSpeed items per second. Speed raises income only when miners are blocked; the shop shows "Miners blocked X%". Otherwise the extra speed weakens pads, which the player fixes with more pad hold.
+
+**Tiers:** Iron 1, copper 4, gold 16, emerald 64, diamond 256. Each merge adds 33% value. Copper is unlocked from the start; gold, emerald and diamond are bought in the Belt tab. Nothing merges above the unlocked tier.
+
+**Vault:** Coins += value × Vault multiplier × (1 + 0.25 × Cores). Diamonds sold count toward the goal.
+
+**Compactor:** Set to iron, copper or gold. Items of that tier are absorbed on entering its slot and don't take up the slot. Every 6 absorbed, it emits 1 item two tiers higher into its slot once the slot is empty. Its count is saved.
+
+**Cards:** Trigger at lifetime coins of 100, 1K, 10K, 100K, 1M, then every ×10. The game pauses. Pick 1 of 3 different cards from a saved, seeded RNG. Cards repeat across offers; maxed cards are skipped. The 10 cards:
+- miners +25% rate
+- pad hold +8 ticks
+- belt +1 level
+- free miner
+- Vault ×1.25
+- iron value ×2
+- offline cap +2 h
+- 5% chance a pop skips a tier (within the cap)
+- Compactor needs 5
+- +1 free pad
+
+**Offline:** Away 60 s or more: coins = 0.70 × last 60 s average coins/s × min(time away, cap). Diamonds use the same formula. Both count toward milestones and the goal; overlays queue after Collect. Cap = 8 h + 1 h per Factory Level (cards picked), max 24 h. Away under 60 s, or a clock that went backwards: nothing.
+
+**Smelt Down:** Available at 1,000 diamonds sold this run, then 20,000, then 100,000 × 2^n. It resets coins, upgrades, pads and cards. It keeps diamonds sold, and tier unlocks up to the current Depth. Each one grants +1 Core, +5 belt speed cap (max 30), and +1 Depth (max 2). Miners drop copper at Depth 1 and gold at Depth 2.
+
+**No timers:** Nothing ever requires waiting. Offline is only a bonus.
+
+**Number format:** Below 1,000, whole numbers. From 1,000 up, 3 significant digits with K, M, B, T, Qa, Qi. From 1e21 up, 1.23e21.
+
+**Sanity check (Python sim of these rules):** First copper at 12.5 s. One belt peaks at 0.15–0.22 diamonds/s, so prestige is needed. Depth 1 gives about 0.75/s; Depth 2 at speed 30 about 1.2/s. That is about 10 days of running time, or roughly 2–3 weeks with 70% offline. First diamond is estimated at 60–90 min of active play, paced by the 50K unlock at about 23 coins/s. Not yet measured: verify it in M5 with time skip.
+
+## 4. Starting numbers (`settings.json`, tune in the test panel)
+
+| Key | Start | Growth / cap |
+|---|---|---|
+| minerRate (drops/s) | 1.0 | ×1.15 per level; max 1 per tick |
+| minerCount | 1 | cost 20 ×4; max 6 |
+| cost.minerSpeed | 10 | ×1.25 |
+| beltSpeed (slots/s) | 2.0 | ×1.2 per level; cap 20, +5 per Smelt Down |
+| cost.beltSpeed | 15 | ×1.3 |
+| pads | 1 free | 25 ×3; max 8 |
+| padHoldTicks | 8 | +8 per level, max 64; cost 40 ×1.6 |
+| tier unlocks | copper free | gold 200, emerald 4,000, diamond 50,000 |
+| compactor | 20,000 | ×3; max 2 |
+| offline | 0.70 | cap 8 h +1 h per level, max 24 h |
+| milestones | 100 … 1M | ×10 after that |
+| smeltDown | 1,000 diamonds | 20,000; then 100,000 × 2^n |
+| juice | pop 125%/120 ms | +1 semitone, 500 ms reset; sparks 4/8/14/20/30 |
+
+## 5. Controls (mouse only)
+- **Click:** buy, x1/x10/Max, card, Collect, Smelt Down, gear, mute.
+- **Drag:** from the tray onto a slot, or move a placed machine. An invalid drop snaps back.
+- **Right-click:** remove a machine for a full refund.
+- **Hover:** tooltip with the effect and next cost.
+- **F1:** test panel, dev builds only.
+
+## 6. Save rules
+- **File:** `save.json` in Electron's app data folder. Write `save.tmp`, then rename it. localStorage only as a browser fallback.
+- **Fields:** `version` (1), `savedAt`, coins, lifetime coins, diamonds sold (total and this run), upgrade levels, tier unlocks, slots, machines (type, slot, timer, Compactor count), miner progress, cards picked, RNG state, pending overlays, 60 s averages, Depth, Cores, volume/mute.
+- **When:** Every 30 s, after any purchase, card or Smelt Down, and on quit.
+- **Load:** Migrate old versions step by step, apply the offline rule, then restore the state exactly.
+
+## 7. AI working rules
+1. Build only the current milestone.
+2. Every number goes in `settings.json`, starting in M1.
+3. The sim never imports Phaser.
+4. Done = every checkbox passes. Report each result.
+5. If a criterion can't be met or a rule is unclear, stop and ask Oscar.
+
+## Confirmed decisions (Dec 2)
+- Smelt Down prestige in M8 is in scope.
+- Tier unlocks cost coins (gold 200, emerald 4,000, diamond 50,000).
+- No splitter for now. The Compactor replaces the combining machine.
+- The first pad is free.
+
+## Workflow
+- Work on a branch per milestone (`m1-flow`, `m2-pops`, ...). Commit when the milestone's checkboxes pass, then push and open a pull request when Oscar asks.
+- Keep answers and reports short. Report each checkbox as pass or fail.
