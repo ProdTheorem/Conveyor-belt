@@ -10,6 +10,9 @@ import {
 import { formatNumber } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
 import { TestPanel } from './TestPanel';
+import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
+import { collectOffline, formatDuration, goOffline, offlineCapSeconds } from '../sim/offline';
+import { readSave, storageName, writeSave, writeSaveSync } from './storage';
 
 const PAD_COLOR = 0xb48cff;
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
@@ -53,6 +56,12 @@ export class MainScene extends Phaser.Scene {
   stressFill = false;
   /** Test panel: the sim doesn't advance (set after loading a snapshot). */
   paused = false;
+  prefs!: Prefs;
+  /** Off for the FPS test, so it never touches the real save. */
+  private saving = true;
+  private autosaveMs = 0;
+  private welcome!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
+  private muteText!: Phaser.GameObjects.Text;
 
   constructor() {
     super('main');
@@ -60,6 +69,9 @@ export class MainScene extends Phaser.Scene {
 
   create(): void {
     this.sim = createState(defaultSettings());
+    this.prefs = defaultPrefs(this.sim.settings);
+    this.saving = !new URLSearchParams(location.search).has('fpstest');
+    if (this.saving) this.loadSave();
     this.gfx = this.add.graphics();
     this.itemGfx = this.add.graphics().setDepth(3);
     this.popStart = new Array(this.sim.slots.length).fill(-Infinity);
@@ -95,6 +107,19 @@ export class MainScene extends Phaser.Scene {
     this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', color: '#0d0f14' }).setOrigin(0.5).setDepth(1);
 
     this.createShop();
+    this.createWelcome();
+
+    // Mute
+    this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
+      .setOrigin(1, 0).setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (!p.leftButtonDown()) return;
+        this.prefs.muted = !this.prefs.muted;
+        void this.save();
+      });
+
+    // Save on quit (closing the Electron window or the browser tab).
+    window.addEventListener('beforeunload', () => this.saveSync());
 
     if (import.meta.env.DEV) {
       this.panel = new TestPanel(this);
@@ -145,7 +170,9 @@ export class MainScene extends Phaser.Scene {
       const glow = this.add.graphics();
       const bg = this.add.rectangle(0, 0, w, h, 0x1f2430).setOrigin(0)
         .setInteractive({ useHandCursor: true })
-        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) buy(this.sim, u.id, this.buyMode); });
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (p.leftButtonDown() && buy(this.sim, u.id, this.buyMode) > 0) void this.save();
+        });
       const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
       const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' });
       const price = this.add.text(w - 12, 9, '', { ...FONT, fontSize: '14px', color: '#f2c94c', align: 'right' }).setOrigin(1, 0);
@@ -195,6 +222,95 @@ export class MainScene extends Phaser.Scene {
       }
     }
     this.blockedText.setText(`Miners blocked ${Math.round(minersBlocked(s) * 100)}%`);
+  }
+
+  /** Reads the save (if any): migrate, apply the offline rule, restore. A bad file is logged and left alone. */
+  private loadSave(): void {
+    let json: string | null = null;
+    try {
+      json = readSave();
+      if (!json) return;
+      const { state, prefs, reward, savedAt } = loadGame(this.sim.settings, json, Date.now());
+      this.sim = state;
+      this.prefs = prefs;
+      console.log(`save: loaded from ${storageName} (saved ${new Date(savedAt).toISOString()})` +
+        (reward ? `, away ${formatDuration(reward.awaySeconds)}` : ', no offline reward'));
+    } catch (e) {
+      console.error('save: could not load, starting a new game', e);
+      this.saving = false; // don't overwrite a file we couldn't read
+    }
+  }
+
+  saveJson(): string {
+    return saveJson(this.sim, this.prefs, Date.now());
+  }
+
+  /** Writes the save now (autosave, after a purchase, Collect, reset). */
+  async save(): Promise<void> {
+    if (!this.saving) return;
+    this.autosaveMs = 0;
+    try {
+      await writeSave(this.saveJson());
+    } catch (e) {
+      console.error('save: write failed', e);
+    }
+  }
+
+  private saveSync(): void {
+    if (this.saving) writeSaveSync(this.saveJson());
+  }
+
+  /** Test panel time skip: as if the game had been closed for `hours`. */
+  timeSkip(hours: number): void {
+    const r = goOffline(this.sim, hours * 3600);
+    console.log(`time skip +${hours}h: ${r ? `pile now ${formatNumber(r.coins)} coins` : 'no reward'}`);
+  }
+
+  /** Test panel reset: a new game with the current settings, saved over the old one. */
+  resetGame(): void {
+    this.replaceSim(createState(this.sim.settings));
+    this.paused = false;
+    this.saving = true;
+    void this.save();
+  }
+
+  private createWelcome(): void {
+    const w = 440;
+    const h = 250;
+    const x = (LAYOUT.width - w) / 2;
+    const y = (LAYOUT.height - h) / 2;
+    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.6).setOrigin(0).setInteractive();
+    const box = this.add.rectangle(x, y, w, h, 0x161a22).setOrigin(0).setStrokeStyle(2, 0xc9a227);
+    const title = this.add.text(LAYOUT.width / 2, y + 22, 'Welcome back!', { ...FONT, fontSize: '22px' }).setOrigin(0.5, 0);
+    const body = this.add.text(LAYOUT.width / 2, y + 64, '', { ...FONT, fontSize: '15px', align: 'center', lineSpacing: 6 })
+      .setOrigin(0.5, 0);
+    const bw = 160;
+    const btn = this.add.rectangle(LAYOUT.width / 2 - bw / 2, y + h - 62, bw, 40, BTN_ON).setOrigin(0)
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (!p.leftButtonDown()) return;
+        const r = collectOffline(this.sim);
+        if (r) console.log(`collect: +${formatNumber(r.coins)} coins, +${formatNumber(r.diamonds)} diamonds`);
+        void this.save();
+      });
+    const label = this.add.text(LAYOUT.width / 2, y + h - 42, 'Collect', { ...FONT, fontSize: '16px' }).setOrigin(0.5);
+    root.add([dim, box, title, body, btn, label]);
+    this.welcome = { root, body };
+  }
+
+  private updateWelcome(): void {
+    const r = this.sim.pendingOffline;
+    this.welcome.root.setVisible(r !== null);
+    if (!r) return;
+    const capped = r.paidSeconds < r.awaySeconds;
+    this.welcome.body.setText([
+      `You were away ${formatDuration(r.awaySeconds)}.`,
+      capped ? `Paid for ${formatDuration(r.paidSeconds)} (cap ${formatDuration(offlineCapSeconds(this.sim))}).` : '',
+      '',
+      `+${formatNumber(r.coins)} coins`,
+      `+${formatNumber(r.diamonds)} diamonds`,
+    ]);
   }
 
   /** Test panel: swap in a loaded snapshot. Pad objects are rebuilt to match its pads. */
@@ -303,7 +419,7 @@ export class MainScene extends Phaser.Scene {
 
   private popSound(hz: number): void {
     const ctx = (this.sound as Phaser.Sound.WebAudioSoundManager).context;
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx || ctx.state !== 'running' || this.prefs.muted || this.prefs.volume <= 0) return;
     const j = this.sim.settings.juice;
     const t0 = ctx.currentTime;
     const dur = j.popSoundMs / 1000;
@@ -312,7 +428,7 @@ export class MainScene extends Phaser.Scene {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(hz * 1.5, t0);
     osc.frequency.exponentialRampToValueAtTime(hz, t0 + dur * 0.4);
-    gain.gain.setValueAtTime(j.popVolume, t0);
+    gain.gain.setValueAtTime(j.popVolume * this.prefs.volume, t0);
     gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
     osc.connect(gain).connect(ctx.destination);
     osc.start(t0);
@@ -331,6 +447,11 @@ export class MainScene extends Phaser.Scene {
     this.rateText.setText(`${formatNumber(coinsPerSecond(s) * s.gameSpeed)} coins/s`);
 
     this.updateShop();
+    this.updateWelcome();
+    this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
+
+    this.autosaveMs += deltaMs;
+    if (this.autosaveMs >= s.settings.save.autosaveSeconds * 1000) void this.save();
 
     this.panel?.update();
   }

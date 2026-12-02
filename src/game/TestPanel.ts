@@ -10,6 +10,7 @@ import {
 } from '../sim/tuning';
 import { snapshot, loadSnapshot } from '../sim/snapshot';
 import { formatNumber } from '../sim/format';
+import { offlineCapSeconds, offlineCoinRate } from '../sim/offline';
 import { LAYOUT } from './layout';
 
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
@@ -19,7 +20,7 @@ const BTN_ON = 0x2f6b4a;
 const W = LAYOUT.testPanel.w;
 const X0 = 12;
 const ROW_H = 30;
-const LIST_TOP = 368;
+const LIST_TOP = 404;
 const TRACK_W = W - 2 * X0;
 
 interface SliderRow {
@@ -53,6 +54,8 @@ export class TestPanel {
   private readout!: Phaser.GameObjects.Text;
   private scrollText!: Phaser.GameObjects.Text;
   private fpsSamples: number[] = [];
+  private resetBtn!: { bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text };
+  private resetArmed = false;
 
   constructor(private scene: MainScene) {
     const sc = scene;
@@ -106,10 +109,33 @@ export class TestPanel {
       this.lastChange = { path: 'all keys', value: NaN, tick: s.ticks };
       this.say('Settings reset to settings.json');
     });
-    this.status = this.text(X0, 218, '', 11, '#7fe3a8');
+    // Time skip (as if the game was closed that long) + reset (click twice)
+    const skips = sc.sim.settings.debug.timeSkipHours;
+    const sw = 52;
+    skips.forEach((h, i) => {
+      const label = h % 24 === 0 ? `+${h / 24}d` : `+${h}h`;
+      this.button(X0 + i * (sw + 4), 218, sw, 26, label, () => {
+        this.scene.timeSkip(h);
+        this.say(`Time skip ${label}: see the welcome-back pile`);
+      });
+    });
+    const rx = X0 + skips.length * (sw + 4);
+    this.resetBtn = this.button(rx, 218, X0 + TRACK_W - rx, 26, 'Reset', () => {
+      if (!this.resetArmed) {
+        this.resetArmed = true;
+        this.resetBtn.text.setText('Sure? Reset');
+        return;
+      }
+      this.resetArmed = false;
+      this.resetBtn.text.setText('Reset');
+      this.scene.resetGame();
+      this.lastChange = null;
+      this.say('Reset: new game saved');
+    });
+    this.status = this.text(X0, 252, '', 11, '#7fe3a8');
 
     // Readout
-    this.readout = this.text(X0, 236, '', 11);
+    this.readout = this.text(X0, 270, '', 11);
 
     // Settings sliders: a fixed set of rows, scrolled by mapping them to keys.
     this.text(X0, LIST_TOP - 34, 'SETTINGS', 12, DIM);
@@ -255,6 +281,7 @@ export class TestPanel {
       `Belt ${beltSpeed(s).toFixed(2)}/s  Miner ${minerRate(s).toFixed(2)}/s  Hold ${padHoldTicks(s)}`,
       `Coins/s ${rate(coinsPerSecond(s) * s.gameSpeed)}  Blocked ${Math.round(minersBlocked(s) * 100)}%`,
       `Diamonds/s ${rate(diamondsPerSecond(s) * s.gameSpeed)}  Sold ${formatNumber(s.diamondsSold)}`,
+      `Offline 60s avg ${rate(offlineCoinRate(s))}/s  cap ${offlineCapSeconds(s) / 3600}h`,
     ];
     const c = this.lastChange;
     if (c) {

@@ -32,6 +32,15 @@ export interface Levels {
   padHold: number;
 }
 
+/** Coins and diamonds earned while away, waiting on the welcome-back screen for Collect. */
+export interface OfflineReward {
+  coins: number;
+  diamonds: number;
+  /** Seconds away, and the part that paid (capped). */
+  awaySeconds: number;
+  paidSeconds: number;
+}
+
 export interface SimState {
   settings: Settings;
   levels: Levels;
@@ -48,8 +57,19 @@ export interface SimState {
   coins: number;
   lifetimeCoins: number;
   itemsSold: number;
+  /** Diamonds sold in total (the goal) and since the last Smelt Down. */
   diamondsSold: number;
+  diamondsSoldRun: number;
   cores: number;
+  depth: number;
+  /** Card ids picked (Factory Level = count). Cards arrive in M6. */
+  cardsPicked: string[];
+  /** Seeded RNG state for card offers (M6). */
+  rngState: number;
+  /** Card overlays waiting to be shown (M6). */
+  pendingOverlays: number;
+  /** Offline reward waiting for Collect, or null. */
+  pendingOffline: OfflineReward | null;
   gameSpeed: number;
   /** Fractional ticks waiting to run. */
   acc: number;
@@ -67,9 +87,12 @@ export interface SimState {
   /** Diamonds sold per whole game second, newest last, at most rateWindowSeconds long. */
   diamondHistory: number[];
   diamondBucket: number;
+  /** Coins and diamonds per game second over the offline window (offline.averageSeconds), newest last. */
+  offlineCoinHistory: number[];
+  offlineDiamondHistory: number[];
 }
 
-export function createState(settings: Settings): SimState {
+export function createState(settings: Settings, seed = Math.floor(Math.random() * 0x100000000)): SimState {
   const n = settings.slotCount;
   const s: SimState = {
     settings,
@@ -84,7 +107,13 @@ export function createState(settings: Settings): SimState {
     lifetimeCoins: 0,
     itemsSold: 0,
     diamondsSold: 0,
+    diamondsSoldRun: 0,
     cores: 0,
+    depth: 0,
+    cardsPicked: [],
+    rngState: seed >>> 0,
+    pendingOverlays: 0,
+    pendingOffline: null,
     gameSpeed: 1,
     acc: 0,
     ticks: 0,
@@ -97,6 +126,8 @@ export function createState(settings: Settings): SimState {
     minerTickBucket: 0,
     diamondHistory: [],
     diamondBucket: 0,
+    offlineCoinHistory: [],
+    offlineDiamondHistory: [],
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
   for (let i = 0; i < settings.padsStart; i++) s.pads.push({ slot: null, timer: 0 });
@@ -154,6 +185,7 @@ function sell(s: SimState, tier: Tier): void {
   s.itemsSold++;
   if (tier === s.settings.tierValues.length - 1) {
     s.diamondsSold++;
+    s.diamondsSoldRun++;
     s.diamondBucket++;
   }
 }
@@ -258,7 +290,12 @@ export function tick(s: SimState): void {
   s.ticks++;
   s.time += 1 / speed;
   const win = s.settings.rateWindowSeconds;
+  const offWin = s.settings.offline.averageSeconds;
   while (s.time - s.rateBucketTime >= 1) {
+    s.offlineCoinHistory.push(s.rateBucket);
+    while (s.offlineCoinHistory.length > offWin) s.offlineCoinHistory.shift();
+    s.offlineDiamondHistory.push(s.diamondBucket);
+    while (s.offlineDiamondHistory.length > offWin) s.offlineDiamondHistory.shift();
     s.rateHistory.push(s.rateBucket);
     if (s.rateHistory.length > win) s.rateHistory.shift();
     s.blockedHistory.push([s.blockedBucket, s.minerTickBucket]);
