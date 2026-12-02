@@ -1,6 +1,6 @@
 // Cards (CLAUDE.md §3): milestone overlays, seeded pick-1-of-3 offers. Pure simulation: never import Phaser here.
 import type { CardId, SimState } from './sim';
-import { CARD_IDS, addMiner, beltSpeed, cardLevel, compactorNeed, milestoneAt, rng } from './sim';
+import { CARD_IDS, addMiner, beltCap, beltSpeed, cardLevel, compactorNeed, milestoneAt, rng } from './sim';
 import { offlineCapHours, factoryLevel } from './offline';
 
 export { factoryLevel };
@@ -27,7 +27,7 @@ export function cardMaxed(s: SimState, id: CardId): boolean {
   const st = s.settings;
   if (cardLevel(s, id) >= st.cards[id].max) return true;
   switch (id) {
-    case 'beltLevel': return beltSpeed(s) >= st.beltSpeedCap;
+    case 'beltLevel': return beltSpeed(s) >= beltCap(s);
     case 'freeMiner': return s.miners.length >= st.minerCountMax;
     case 'freePad': return s.pads.length >= st.padsMax;
     case 'offlineCap': return offlineCapHours(s) >= st.offline.capHoursMax;

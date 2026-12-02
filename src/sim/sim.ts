@@ -84,6 +84,8 @@ export interface SimState {
   diamondsSoldRun: number;
   cores: number;
   depth: number;
+  /** Smelt Downs done (each raises the belt cap and sets the next threshold). */
+  smelts: number;
   /** Card ids picked, in order (Factory Level = count). */
   cardsPicked: string[];
   /** Seeded RNG state for card offers. */
@@ -139,6 +141,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     diamondsSoldRun: 0,
     cores: 0,
     depth: 0,
+    smelts: 0,
     cardsPicked: [],
     rngState: seed >>> 0,
     popRngState: (seed ^ 0x9e3779b9) >>> 0,
@@ -187,10 +190,22 @@ export function beltLevel(s: SimState): number {
   return s.levels.beltSpeed + cardLevel(s, 'beltLevel') * s.settings.cards.beltLevel.bonus;
 }
 
+/** Belt speed cap: beltSpeedCap, +beltCapStep per Smelt Down, at most beltCapMax. */
+export function beltCap(s: SimState): number {
+  const st = s.settings;
+  const d = st.smeltDown;
+  return Math.min(st.beltSpeedCap + d.beltCapStep * s.smelts, Math.max(st.beltSpeedCap, d.beltCapMax));
+}
+
 /** Belt slots per second at a level: base × growth^level, capped. */
 export function beltSpeedAt(s: SimState, lv: number): number {
   const st = s.settings;
-  return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, lv), st.beltSpeedCap);
+  return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, lv), beltCap(s));
+}
+
+/** Tier miners drop: iron at Depth 0, copper at Depth 1, gold at Depth 2. */
+export function minerTier(s: SimState): Tier {
+  return Math.min(s.depth, s.settings.tierValues.length - 1);
 }
 
 export function beltSpeed(s: SimState): number {
@@ -405,7 +420,7 @@ export function tick(s: SimState): void {
     m.progress += inc;
     if (m.progress >= 1) {
       if (slots[m.slot] === null) {
-        slots[m.slot] = 0;
+        slots[m.slot] = minerTier(s);
         m.progress -= 1;
         itemEntered(s, m.slot);
       } else {

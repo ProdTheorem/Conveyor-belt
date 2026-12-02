@@ -1,7 +1,7 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
 import {
-  TIER_NAMES, addMiner, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
+  TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
   padHoldTicks, compactorNeed,
 } from './sim';
 
@@ -44,7 +44,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
     case 'beltSpeed': {
       // First level whose speed reaches the cap, less the levels that belt cards gave.
       let n = 0;
-      while (st.beltSpeed * Math.pow(st.beltSpeedGrowth, n) < st.beltSpeedCap && n < 1000) n++;
+      while (st.beltSpeed * Math.pow(st.beltSpeedGrowth, n) < beltCap(s) && n < 1000) n++;
       const free = cardLevel(s, 'beltLevel') * st.cards.beltLevel.bonus;
       return Math.max(n - free, s.levels.beltSpeed);
     }
