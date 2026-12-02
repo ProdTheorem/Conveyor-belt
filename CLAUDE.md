@@ -67,7 +67,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 3. **Pop:** Scan i from 23 down to 2. If slots i, i−1 and i−2 hold the same tier T, and T is below the unlocked cap, slot i becomes T+1 and the other two empty. Continue from i−3 and repeat passes until nothing merges. In a run of 4, the bottom 3 merge.
 4. **Timers:** Every pad timer goes down by 1.
 
-**Pad (smart):** The timer resets to `padHoldTicks` when an item enters the pad or a merge lands on it. The pad holds its item only while the timer is above 0, the item is below the cap, and the slot behind it is empty or holds the same tier. So it never holds a mixed queue or cuts throughput.
+**Pad (smart):** The timer resets to `padHoldTicks` when an item enters the pad or a merge lands on it. The pad holds its item only while the timer is above 0, the item is below the cap, and the slot behind it is empty or holds the same tier. Past a same-tier run behind it, the next item must be empty or a lower tier (lower tiers can still merge up into the third); a higher tier there releases the pad (M10 jam fix). So it never holds a mixed queue or cuts throughput.
 - **Merge condition:** A pad merges tier-k items when 2 × beltSpeed / r_k ≤ padHoldTicks. Here r_k is the tier-k arrival rate per second. Pads in a row each climb one tier.
 - **Placement:** Any slot 0–22, even an occupied slot or a miner slot. 1 machine per slot. Dragging a pad away releases its item. Right-click refunds 100%.
 
@@ -79,27 +79,29 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 
 **Compactor:** Set to iron, copper or gold. Items of that tier are absorbed on entering its slot and don't take up the slot. Every 6 absorbed, it emits 1 item two tiers higher into its slot once the slot is empty. Its count is saved.
 
-**Cards:** Trigger at lifetime coins of 100, 1K, 10K, 100K, 1M, then every ×10. The game pauses. Pick 1 of 3 different cards from a saved, seeded RNG. Cards repeat across offers; maxed cards are skipped. The 10 cards:
+**Cards:** Trigger at lifetime coins of 100, 1K, 10K, 100K, 1M, then every ×3 (M10). The game pauses. Pick 1 of 3 different cards from a saved, seeded RNG. Cards repeat across offers; maxed cards are skipped. The 10 cards:
 - miners +25% rate
 - pad hold +8 ticks
 - belt +1 level
 - free miner
 - Vault ×1.25
-- iron value ×2
+- base ore value ×2 (the tier miners drop at the current Depth)
 - offline cap +2 h
 - 5% chance a pop skips a tier (within the cap)
 - Compactor needs 5
 - +1 free pad
 
-**Offline:** Away 60 s or more: coins = 0.70 × last 60 s average coins/s × min(time away, cap). Diamonds use the same formula. Both count toward milestones and the goal; overlays queue after Collect. Cap = 8 h + 1 h per Factory Level (cards picked), max 24 h. Away under 60 s, or a clock that went backwards: nothing.
+**Offline:** Away 60 s or more: coins = 0.70 × last 60 s average coins/s × min(time away, cap). Diamonds use the same formula. Coins count toward milestones; offline diamonds count toward the next Smelt Down but never toward the 1M goal (only diamonds sold on the belt do). Overlays queue after Collect. Cap = 8 h + 1 h per Factory Level (cards picked, kept through Smelt Down), max 24 h. Away under 60 s, or a clock that went backwards: nothing.
 
-**Smelt Down:** Available at 1,000 diamonds sold this run, then 20,000, then 100,000 × 2^n. It resets coins, upgrades, pads and cards. It keeps diamonds sold, and tier unlocks up to the current Depth. Each one grants +1 Core, +5 belt speed cap (max 30), and +1 Depth (max 2). Miners drop copper at Depth 1 and gold at Depth 2.
+**Smelt Down:** Available at 1,000 diamonds sold this run, then 8,000, then 80,000 × 1.15^n. It resets coins, upgrades, pads and cards. It keeps diamonds sold, Factory Level, and tier unlocks up to the current Depth, and saves the placed pad slots as a blueprint ("Restore last layout" re-places them at normal prices, skipping blocked slots). Each one grants +1 Core, +`beltCapStep` belt speed cap (now 0), and +1 Depth (max 3). Each Core adds +1 belt speed cap (overall max 40), +10% miner rate and +25% Vault value. Miners drop copper at Depth 1, gold at Depth 2 and emerald at Depth 3.
+
+**Deep Drill (M10):** Uncapped upgrade in the Miners tab, +5% miner rate per level. Cost = 1,000 × 1.18^level × (1 + Depth).
 
 **No timers:** Nothing ever requires waiting. Offline is only a bonus.
 
 **Number format:** Below 1,000, whole numbers. From 1,000 up, 3 significant digits with K, M, B, T, Qa, Qi. From 1e21 up, 1.23e21.
 
-**Sanity check (Python sim of these rules):** First copper at 12.5 s. One belt peaks at 0.15–0.22 diamonds/s, so prestige is needed. Depth 1 gives about 0.75/s; Depth 2 at speed 30 about 1.2/s. That is about 10 days of running time, or roughly 2–3 weeks with 70% offline. First diamond is estimated at 60–90 min of active play, paced by the 50K unlock at about 23 coins/s. Not yet measured: verify it in M5 with time skip.
+**Sanity check (Python sim of the pre-M10 rules; superseded by the M10 bot in `src/sim/bot.ts`, which reaches 1M in about 15.5 days with 70% offline):** First copper at 12.5 s. One belt peaks at 0.15–0.22 diamonds/s, so prestige is needed. Depth 1 gives about 0.75/s; Depth 2 at speed 30 about 1.2/s. That is about 10 days of running time, or roughly 2–3 weeks with 70% offline. First diamond is estimated at 60–90 min of active play, paced by the 50K unlock at about 23 coins/s. Not yet measured: verify it in M5 with time skip.
 
 ## 4. Starting numbers (`settings.json`, tune in the test panel)
 
@@ -108,15 +110,16 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 | minerRate (drops/s) | 1.0 | ×1.15 per level; max 1 per tick |
 | minerCount | 1 | cost 20 ×4; max 6 |
 | cost.minerSpeed | 10 | ×1.25 |
-| beltSpeed (slots/s) | 2.0 | ×1.2 per level; cap 20, +5 per Smelt Down |
+| deepDrill | +5% rate/level | cost 1,000 ×1.18, × (1 + Depth); no max |
+| beltSpeed (slots/s) | 2.0 | ×1.2 per level; cap 9, +1 per Core, max 40 |
 | cost.beltSpeed | 15 | ×1.3 |
 | pads | 1 free | 25 ×3; max 8 |
-| padHoldTicks | 8 | +8 per level, max 64; cost 40 ×1.6 |
+| padHoldTicks | 8 | +8 per level, max 128; cost 40 ×1.6 |
 | tier unlocks | copper free | gold 200, emerald 4,000, diamond 50,000 |
 | compactor | 20,000 | ×3; max 2 |
 | offline | 0.70 | cap 8 h +1 h per level, max 24 h |
-| milestones | 100 … 1M | ×10 after that |
-| smeltDown | 1,000 diamonds | 20,000; then 100,000 × 2^n |
+| milestones | 100 … 1M | ×3 after that |
+| smeltDown | 1,000 diamonds | 8,000; then 80,000 × 1.15^n |
 | juice | pop 125%/120 ms | +1 semitone, 500 ms reset; sparks 4/8/14/20/30 |
 
 ## 5. Controls (mouse only)
@@ -144,7 +147,8 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - Tier unlocks cost coins (gold 200, emerald 4,000, diamond 50,000).
 - No splitter for now. The Compactor replaces the combining machine.
 - The first pad is free.
-- Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
+- M10 (Dec 2): see SPEC_PHASE2.md. Each Core adds +1 belt cap and +10% miner rate; only belt-sold diamonds count toward 1M; only the Factory Level count survives Smelt Down; the pad jam fix above; balance numbers retuned with the bot.
+- Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8, tuned to 0.5 in M10) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow
 - Work on a branch per milestone (`m1-flow`, `m2-pops`, ...). Commit when the milestone's checkboxes pass, then push and open a pull request when Oscar asks.
