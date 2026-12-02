@@ -56,6 +56,7 @@ export function smeltDown(s: SimState): boolean {
   fresh.diamondsSold = s.diamondsSold;
   fresh.diamondsSoldRun = 0;
   fresh.smelts = s.smelts + 1;
+  fresh.tierMerges = [...s.tierMerges];
   fresh.cores = s.cores + d.coresPerSmelt;
   fresh.depth = depth;
   fresh.tierCap = keptTierCap(s, depth);

@@ -4,7 +4,7 @@ import type { OfflineReward, SimState, Tier } from './sim';
 import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 6;
+export const SAVE_VERSION = 7;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -42,6 +42,8 @@ export interface SaveData {
   depth: number;
   cores: number;
   smelts: number;
+  /** Merges per tier, lifetime (M12 tier mastery). */
+  tierMerges: number[];
   /** 60 s averages for offline pay, plus the shorter readout windows and clock, so a load plays on exactly. */
   stats: {
     itemsSold: number;
@@ -96,6 +98,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     depth: s.depth,
     cores: s.cores,
     smelts: s.smelts,
+    tierMerges: [...s.tierMerges],
     stats: {
       itemsSold: s.itemsSold,
       ticks: s.ticks,
@@ -136,6 +139,8 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   4: (d) => ({ ...d, levels: { ...d.levels, deepDrill: 0 }, factoryLevelKept: 0, blueprint: null }),
   // v6 (M11 Diamond Moment): the reduce-motion setting, off.
   5: (d) => ({ ...d, reduceMotion: false }),
+  // v7 (M12 The look): tier mastery merge counts. Earlier merges weren't counted, so they start at 0.
+  6: (d) => ({ ...d, tierMerges: [0, 0, 0, 0, 0] }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -180,6 +185,7 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.depth = d.depth;
   s.cores = d.cores;
   s.smelts = d.smelts;
+  s.tierMerges = s.tierMerges.map((_, i) => d.tierMerges[i] ?? 0);
   const st = d.stats;
   s.itemsSold = st.itemsSold;
   s.ticks = st.ticks;

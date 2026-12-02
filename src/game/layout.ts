@@ -17,4 +17,3 @@ export const LAYOUT = {
 
 export const slotTop = (i: number) => LAYOUT.slotY0 + LAYOUT.slotH * i;
 
-export const TIER_COLORS = [0x9aa3ad, 0xd9824a, 0xf2c94c, 0x3ecf8e, 0x7fd8f7];

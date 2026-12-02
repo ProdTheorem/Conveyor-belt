@@ -3,13 +3,15 @@ import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
   fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
-  compactorOutput,
+  compactorOutput, masteryLevel, Tier,
 } from '../sim/sim';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
 import { formatNumber, goalText, withCommas } from '../sim/format';
-import { LAYOUT, slotTop, TIER_COLORS } from './layout';
+import { LAYOUT, slotTop } from './layout';
+import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
+import { DIAMOND_FACETS, depthZoom, geodeRings, shapeAt } from './geode';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
@@ -17,19 +19,26 @@ import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSav
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
 
-const PAD_COLOR = 0xb48cff;
-const COMP_COLOR = 0xff7aa8;
+const PAD_COLOR = COLOR.accent;
+const COMP_COLOR = COLOR.dim;
 /** Tray y where the Compactor section starts (below 8 pads). */
 const COMP_TRAY_Y = 360;
-const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
-const GLOW = 0x7fe3a8;
-const BTN = 0x2a3140;
-const BTN_ON = 0x2f6b4a;
+const FONT = { fontFamily: FONT_TEXT, color: CSS.text };
+/** Numbers use JetBrains Mono (M12). */
+const NUM = { fontFamily: FONT_NUM, color: CSS.text };
+const GLOW = COLOR.accent;
+const BTN = COLOR.belt;
+const BTN_ON = COLOR.accent;
+/** Fill alpha of a selected button (accent). */
+const BTN_ON_ALPHA = 0.45;
 /** Return heap: the floor right of the Vault. */
 const HEAP = { x: 690, y: 600, w: 250, floorY: 716 };
-const NUGGET = 0xf2c94c;
+const NUGGET = TIER_COLORS[2];
 /** Golden-ratio hash in 0..1 for a stable, irregular heap. */
 const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
+
+/** Centre of the geode rings and of the camera zoom: the middle of the belt and Vault. */
+const GEODE = { x: LAYOUT.beltX + LAYOUT.beltW / 2, y: (LAYOUT.slotY0 + LAYOUT.vault.y + LAYOUT.vault.h) / 2 };
 
 /** Card progress bar in the top bar. */
 const PROG = { x: 740, w: 200 };
@@ -48,6 +57,15 @@ export class MainScene extends Phaser.Scene {
   sim!: SimState;
   private gfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
+  /** Gem bloom, drawn additively under the gems. */
+  private glowGfx!: Phaser.GameObjects.Graphics;
+  /** Geode rings, and the Smelt Down count they were drawn for. */
+  private bgGfx!: Phaser.GameObjects.Graphics;
+  private ringsDrawn = -1;
+  /** The UI camera (zoom 1). The main camera shows the world and zooms out with Depth. */
+  private uiCam!: Phaser.Cameras.Scene2D.Camera;
+  /** Objects drawn by the world camera; everything else is UI. */
+  private worldObjs = new Set<Phaser.GameObjects.GameObject>();
   private trayText!: Phaser.GameObjects.Text;
   /** One rectangle per owned pad, same index as sim.pads. */
   private padObjs: Phaser.GameObjects.Rectangle[] = [];
@@ -73,6 +91,8 @@ export class MainScene extends Phaser.Scene {
   private panel?: TestPanel;
   /** Test panel: refill empty slots each frame (also used by the FPS test). */
   stressFill = false;
+  /** FPS test: stress fill with every tier instead of iron. */
+  private stressTiers = false;
   /** Test panel: the sim doesn't advance (set after loading a snapshot). */
   paused = false;
   prefs!: Prefs;
@@ -117,61 +137,68 @@ export class MainScene extends Phaser.Scene {
     if (this.saving) this.loadSave();
     // A new game follows the OS reduce-motion setting; a save keeps the player's choice.
     if (!this.loadedSave) this.prefs.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-    this.gfx = this.add.graphics();
-    this.itemGfx = this.add.graphics().setDepth(3);
+    this.bgGfx = this.world(this.add.graphics().setDepth(-10));
+    this.gfx = this.world(this.add.graphics());
+    this.glowGfx = this.world(this.add.graphics().setDepth(3).setBlendMode(Phaser.BlendModes.ADD));
+    this.itemGfx = this.world(this.add.graphics().setDepth(3));
     this.popStart = new Array(this.sim.slots.length).fill(-Infinity);
     this.input.mouse!.disableContextMenu();
     this.input.dragDistanceThreshold = 3;
 
     // Sparks
     const sg = this.make.graphics({}, false);
-    sg.fillStyle(0xffffff).fillRect(0, 0, 4, 4);
-    sg.generateTexture('spark', 4, 4);
+    // A soft round spark, tinted per tier and added on top (glow).
+    for (let r = 4; r >= 1; r--) sg.fillStyle(COLOR.text, 0.3).fillCircle(4, 4, r);
+    sg.generateTexture('spark', 8, 8);
     sg.destroy();
     const j = this.sim.settings.juice;
-    this.sparks = this.add.particles(0, 0, 'spark', {
+    this.sparks = this.world(this.add.particles(0, 0, 'spark', {
       speed: { min: j.sparkSpeed * 0.4, max: j.sparkSpeed },
       angle: { min: 0, max: 360 },
       lifespan: j.sparkLifeMs,
       scale: { start: 1, end: 0 },
       emitting: false,
-    }).setDepth(4);
+      blendMode: Phaser.BlendModes.ADD,
+    }).setDepth(4));
 
     // Pad tray
     const t = LAYOUT.tray;
-    this.add.text(t.x + t.w / 2, 72, 'PADS', { ...FONT, fontSize: '13px', color: '#9aa3ad' }).setOrigin(0.5, 0);
-    this.trayText = this.add.text(t.x + t.w / 2, 90, '', { ...FONT, fontSize: '11px', color: '#9aa3ad' }).setOrigin(0.5, 0);
-    this.compTitle = this.add.text(t.x + t.w / 2, COMP_TRAY_Y, 'COMPACTOR', { ...FONT, fontSize: '12px', color: '#9aa3ad' })
-      .setOrigin(0.5, 0).setVisible(false);
+    this.world(this.add.text(t.x + t.w / 2, 72, 'PADS', { ...FONT, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0));
+    this.trayText = this.world(this.add.text(t.x + t.w / 2, 90, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(0.5, 0));
+    this.compTitle = this.world(this.add.text(t.x + t.w / 2, COMP_TRAY_Y, 'COMPACTOR', { ...FONT, fontSize: '12px', color: CSS.dim })
+      .setOrigin(0.5, 0).setVisible(false));
 
     // Top bar
-    this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.topBarH, 0x161a22).setOrigin(0);
-    this.coinsText = this.add.text(LAYOUT.width / 2, 10, '', { ...FONT, fontSize: '22px' }).setOrigin(0.5, 0);
-    this.rateText = this.add.text(LAYOUT.width / 2, 36, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' }).setOrigin(0.5, 0);
+    this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.topBarH, COLOR.rings).setOrigin(0);
+    this.coinsText = this.add.text(LAYOUT.width / 2, 10, '', { ...NUM, fontSize: '22px' }).setOrigin(0.5, 0);
+    this.rateText = this.add.text(LAYOUT.width / 2, 36, '', { ...NUM, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0);
     // Goal counter (left of the coins, clear of the test panel)
-    this.goalTextObj = this.add.text(300, 20, '', { ...FONT, fontSize: '15px', color: '#7fd8f7' });
+    this.goalTextObj = this.add.text(300, 20, '', { ...NUM, fontSize: '15px', color: TIER_CSS[4] });
+    // In-game name (stays until Oscar picks a new one)
+    this.add.text(16, 18, 'Motherlode Express', { ...FONT, fontSize: '17px', fontStyle: '500', color: CSS.accent });
 
     // Vault label
     const v = LAYOUT.vault;
-    this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', color: '#0d0f14' }).setOrigin(0.5).setDepth(1);
+    this.world(this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', fontStyle: '500', color: CSS.background })
+      .setOrigin(0.5).setDepth(1));
 
     // Card progress (top bar, right of the coins)
     this.progress = {
       bar: this.add.graphics(),
-      text: this.add.text(PROG.x, 8, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' }),
+      text: this.add.text(PROG.x, 8, '', { ...NUM, fontSize: '12px', color: CSS.dim }),
     };
 
     this.createShop();
     this.createHeap();
-    this.momentGfx = this.add.graphics().setDepth(6);
-    this.momentText = this.add.text(LAYOUT.beltX + LAYOUT.beltW / 2, 300, '', {
-      ...FONT, fontSize: '28px', color: '#7fd8f7', stroke: '#0d0f14', strokeThickness: 5,
-    }).setOrigin(0.5).setDepth(7).setVisible(false);
+    this.momentGfx = this.world(this.add.graphics().setDepth(6));
+    this.momentText = this.world(this.add.text(LAYOUT.beltX + LAYOUT.beltW / 2, 300, '', {
+      ...FONT, fontSize: '28px', color: TIER_CSS[4], stroke: CSS.background, strokeThickness: 5,
+    }).setOrigin(0.5).setDepth(7).setVisible(false));
     this.createCards();
     this.createSmelt();
 
     // Mute
-    this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
+    this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: CSS.dim })
       .setOrigin(1, 0).setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
@@ -179,7 +206,7 @@ export class MainScene extends Phaser.Scene {
         void this.save();
       });
     // Reduce motion: Diamond Moments play only their sound; the heap sweeps in at once.
-    this.motionText = this.add.text(LAYOUT.width - 16, 36, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' })
+    this.motionText = this.add.text(LAYOUT.width - 16, 36, '', { ...FONT, fontSize: '13px', color: CSS.dim })
       .setOrigin(1, 0).setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
@@ -192,7 +219,7 @@ export class MainScene extends Phaser.Scene {
     // A save that couldn't be read: say so until the player clicks the notice away.
     if (this.saveNoticeText) {
       this.saveNotice = this.add.text(LAYOUT.width / 2, LAYOUT.topBarH + 8, `${this.saveNoticeText}  (click to close)`, {
-        ...FONT, fontSize: '14px', color: '#ffffff', backgroundColor: '#a3342b', padding: { x: 10, y: 6 },
+        ...FONT, fontSize: '14px', color: CSS.text, backgroundColor: CSS.warning, padding: { x: 10, y: 6 },
       }).setOrigin(0.5, 0).setDepth(40).setInteractive({ useHandCursor: true })
         .on('pointerdown', () => this.saveNotice?.destroy());
     }
@@ -204,14 +231,32 @@ export class MainScene extends Phaser.Scene {
       this.panel = new TestPanel(this);
       if (new URLSearchParams(location.search).has('fpstest')) this.runFpsTest();
     }
+
+    // Two cameras (M12): the world zooms out with Depth around the geode centre; the UI never zooms.
+    const cam = this.cameras.main;
+    cam.setBackgroundColor(COLOR.background);
+    cam.setOrigin(GEODE.x / LAYOUT.width, GEODE.y / LAYOUT.height);
+    cam.setZoom(depthZoom(this.sim.settings, this.sim.depth));
+    this.uiCam = this.cameras.add(0, 0, LAYOUT.width, LAYOUT.height);
+    for (const o of this.children.list) {
+      if (this.worldObjs.has(o)) this.uiCam.ignore(o);
+      else cam.ignore(o);
+    }
     (window as unknown as { __scene: MainScene }).__scene = this;
+  }
+
+  /** Marks an object as part of the world (zoomed camera). Call before the cameras are split in create(). */
+  private world<T extends Phaser.GameObjects.GameObject>(o: T): T {
+    this.worldObjs.add(o);
+    this.uiCam?.ignore(o);
+    return o;
   }
 
   private createShop(): void {
     const x0 = LAYOUT.shop.x + 16;
     const w = LAYOUT.shop.w - 32;
-    this.add.rectangle(LAYOUT.shop.x, LAYOUT.topBarH, LAYOUT.shop.w, LAYOUT.height - LAYOUT.topBarH, 0x12151c).setOrigin(0);
-    this.add.text(x0, 70, 'SHOP', { ...FONT, fontSize: '16px', color: '#9aa3ad' });
+    this.add.rectangle(LAYOUT.shop.x, LAYOUT.topBarH, LAYOUT.shop.w, LAYOUT.height - LAYOUT.topBarH, COLOR.background, 0.92).setOrigin(0);
+    this.add.text(x0, 70, 'SHOP', { ...FONT, fontSize: '16px', color: CSS.dim });
 
     // Buy amount: x1 / x10 / Max
     const modes: { mode: BuyMode; label: string }[] = [
@@ -247,21 +292,21 @@ export class MainScene extends Phaser.Scene {
       const h = 64;
       const box = this.add.container(x0, 150 + k * (h + 12));
       const glow = this.add.graphics();
-      const bg = this.add.rectangle(0, 0, w, h, 0x1f2430).setOrigin(0)
+      const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (p.leftButtonDown() && buy(this.sim, u.id, this.buyMode) > 0) void this.save();
         });
       const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
-      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' });
-      const price = this.add.text(w - 12, 9, '', { ...FONT, fontSize: '14px', color: '#f2c94c', align: 'right' }).setOrigin(1, 0);
+      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim });
+      const price = this.add.text(w - 12, 9, '', { ...NUM, fontSize: '14px', color: TIER_CSS[2], align: 'right' }).setOrigin(1, 0);
       box.add([glow, bg, title, detail, price]);
       this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
     }
 
     this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
     this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt. Right-click one to put it back. Click a Compactor to change its tier.', {
-      ...FONT, fontSize: '12px', color: '#9aa3ad', wordWrap: { width: w },
+      ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
   }
 
@@ -270,9 +315,9 @@ export class MainScene extends Phaser.Scene {
     const w = LAYOUT.shop.w - 32;
     const h = 64;
     const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
-    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN);
+    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
     for (const b of this.modeButtons) {
-      b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN);
+      b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN, b.mode === this.buyMode ? BTN_ON_ALPHA : 1);
       if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
     }
     for (const r of this.shopRows) {
@@ -375,11 +420,11 @@ export class MainScene extends Phaser.Scene {
 
   /** Return heap (M11): the offline pile lies on the floor beside the Vault. One click sweeps it in. */
   private createHeap(): void {
-    const gfx = this.add.graphics().setDepth(2);
-    const label = this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 56, '', {
+    const gfx = this.world(this.add.graphics().setDepth(2));
+    const label = this.world(this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 56, '', {
       ...FONT, fontSize: '13px', align: 'center', lineSpacing: 3,
-    }).setOrigin(0.5, 0).setDepth(2).setVisible(false);
-    const zone = this.add.zone(HEAP.x, HEAP.y - 56, HEAP.w, HEAP.floorY - HEAP.y + 56).setOrigin(0)
+    }).setOrigin(0.5, 0).setDepth(2).setVisible(false));
+    const zone = this.world(this.add.zone(HEAP.x, HEAP.y - 56, HEAP.w, HEAP.floorY - HEAP.y + 56).setOrigin(0)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown() || !this.sim.pendingOffline) return;
@@ -388,7 +433,7 @@ export class MainScene extends Phaser.Scene {
         if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, +${formatNumber(r.diamonds)} diamonds`);
         if (!this.prefs.reduceMotion) this.sweep = { start: this.time.now, from };
         void this.save();
-      });
+      }));
     zone.input!.enabled = false;
     this.heap = { zone, gfx, label };
   }
@@ -464,7 +509,7 @@ export class MainScene extends Phaser.Scene {
     const gap = 24;
     const y = (LAYOUT.height - ch) / 2 + 20;
     const root = this.add.container(0, 0).setDepth(30).setVisible(false);
-    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.65).setOrigin(0).setInteractive();
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, COLOR.background, 0.8).setOrigin(0).setInteractive();
     const title = this.add.text(LAYOUT.width / 2, y - 70, '', { ...FONT, fontSize: '24px', align: 'center' }).setOrigin(0.5, 0);
     root.add([dim, title]);
     const cards = [];
@@ -472,23 +517,23 @@ export class MainScene extends Phaser.Scene {
     const x0 = (LAYOUT.width - (n * cw + (n - 1) * gap)) / 2;
     for (let i = 0; i < n; i++) {
       const x = x0 + i * (cw + gap);
-      const bg = this.add.rectangle(x, y, cw, ch, 0x1f2430).setOrigin(0).setStrokeStyle(2, 0x3a4458)
+      const bg = this.add.rectangle(x, y, cw, ch, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.rails)
         .setInteractive({ useHandCursor: true })
         .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
-        .on('pointerout', () => bg.setStrokeStyle(2, 0x3a4458))
+        .on('pointerout', () => bg.setStrokeStyle(2, COLOR.rails))
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (!p.leftButtonDown()) return;
           const id = pickCard(this.sim, i);
           if (!id) return;
-          bg.setStrokeStyle(2, 0x3a4458);
+          bg.setStrokeStyle(2, COLOR.rails);
           console.log(`card: picked ${id} (Factory Level ${factoryLevel(this.sim)})`);
           void this.save();
         });
-      const name = this.add.text(x + cw / 2, y + 28, '', { ...FONT, fontSize: '18px', color: '#f2c94c' }).setOrigin(0.5, 0);
+      const name = this.add.text(x + cw / 2, y + 28, '', { ...FONT, fontSize: '18px', color: TIER_CSS[2] }).setOrigin(0.5, 0);
       const text = this.add.text(x + cw / 2, y + 90, '', {
         ...FONT, fontSize: '15px', align: 'center', wordWrap: { width: cw - 32 },
       }).setOrigin(0.5, 0);
-      const level = this.add.text(x + cw / 2, y + ch - 36, '', { ...FONT, fontSize: '12px', color: '#9aa3ad' }).setOrigin(0.5, 0);
+      const level = this.add.text(x + cw / 2, y + ch - 36, '', { ...FONT, fontSize: '12px', color: CSS.dim }).setOrigin(0.5, 0);
       root.add([bg, name, text, level]);
       cards.push({ bg, name, text, level });
     }
@@ -522,7 +567,7 @@ export class MainScene extends Phaser.Scene {
     const h = 56;
     const box = this.add.container(x0, LAYOUT.height - h - 16);
     const glow = this.add.graphics();
-    const bg = this.add.rectangle(0, 0, w, h, 0x3a2418).setOrigin(0).setStrokeStyle(2, 0xff8a3d)
+    const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(2, TIER_COLORS[1])
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (p.leftButtonDown() && canSmelt(this.sim)) this.smeltOpen = true;
@@ -534,7 +579,7 @@ export class MainScene extends Phaser.Scene {
     // Blueprint: "Restore last layout", just above the Smelt Down button, after a Smelt Down.
     const bh = 46;
     const bpBox = this.add.container(x0, LAYOUT.height - h - 16 - bh - 10).setVisible(false);
-    const bpBg = this.add.rectangle(0, 0, w, bh, 0x241c3a).setOrigin(0).setStrokeStyle(2, PAD_COLOR)
+    const bpBg = this.add.rectangle(0, 0, w, bh, COLOR.rings).setOrigin(0).setStrokeStyle(2, PAD_COLOR)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
@@ -553,9 +598,9 @@ export class MainScene extends Phaser.Scene {
     const x = (LAYOUT.width - dw) / 2;
     const y = (LAYOUT.height - dh) / 2;
     const root = this.add.container(0, 0).setDepth(30).setVisible(false);
-    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, 0x000000, 0.65).setOrigin(0).setInteractive();
-    const panel = this.add.rectangle(x, y, dw, dh, 0x161a22).setOrigin(0).setStrokeStyle(2, 0xff8a3d);
-    const title = this.add.text(LAYOUT.width / 2, y + 20, 'Smelt Down?', { ...FONT, fontSize: '22px', color: '#ff8a3d' }).setOrigin(0.5, 0);
+    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, COLOR.background, 0.8).setOrigin(0).setInteractive();
+    const panel = this.add.rectangle(x, y, dw, dh, COLOR.rings).setOrigin(0).setStrokeStyle(2, TIER_COLORS[1]);
+    const title = this.add.text(LAYOUT.width / 2, y + 20, 'Smelt Down?', { ...FONT, fontSize: '22px', color: TIER_CSS[1] }).setOrigin(0.5, 0);
     const body = this.add.text(x + 28, y + 62, '', { ...FONT, fontSize: '14px', lineSpacing: 5 });
     const bw = 170;
     const mkBtn = (bx: number, label: string, color: number, onClick: () => void) => {
@@ -566,7 +611,7 @@ export class MainScene extends Phaser.Scene {
       return [r, l];
     };
     const cancel = mkBtn(LAYOUT.width / 2 - bw - 10, 'Cancel', BTN, () => { this.smeltOpen = false; });
-    const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Smelt Down', 0x8a3d14, () => {
+    const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Smelt Down', TIER_COLORS[1], () => {
       this.smeltOpen = false;
       if (!smeltDown(this.sim)) return;
       this.replaceSim(this.sim); // rebuild pad and Compactor objects for the reset machines
@@ -587,7 +632,7 @@ export class MainScene extends Phaser.Scene {
     this.smeltBtn.text.setText(`SMELT DOWN\n${formatNumber(s.diamondsSoldRun)} / ${formatNumber(need)} diamonds this run`);
     this.smeltBtn.box.setAlpha(ok ? 1 : 0.4);
     this.smeltBtn.glow.clear();
-    if (ok) this.smeltBtn.glow.lineStyle(8, 0xff8a3d, 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
+    if (ok) this.smeltBtn.glow.lineStyle(8, TIER_COLORS[1], 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
     if (!ok) this.smeltOpen = false;
     const missing = blueprintMissing(s);
     this.blueprintBtn.box.setVisible(missing.length > 0);
@@ -622,8 +667,8 @@ export class MainScene extends Phaser.Scene {
     this.progress.text.setText(`Factory Lv ${factoryLevel(s)}   next card ${formatNumber(p.to)}`);
     const g = this.progress.bar;
     g.clear();
-    g.fillStyle(0x2a3140).fillRect(PROG.x, 28, PROG.w, 10);
-    g.fillStyle(0xf2c94c).fillRect(PROG.x, 28, PROG.w * p.frac, 10);
+    g.fillStyle(COLOR.belt).fillRect(PROG.x, 28, PROG.w, 10);
+    g.fillStyle(TIER_COLORS[2]).fillRect(PROG.x, 28, PROG.w * p.frac, 10);
   }
 
   /** Test panel: swap in a loaded snapshot. Pad objects are rebuilt to match its pads. */
@@ -656,9 +701,9 @@ export class MainScene extends Phaser.Scene {
   }
 
   private makePadObj(index: number): Phaser.GameObjects.Rectangle {
-    const r = this.add.rectangle(0, 0, LAYOUT.pad.w, LAYOUT.pad.h, PAD_COLOR, 0.18)
+    const r = this.world(this.add.rectangle(0, 0, LAYOUT.pad.w, LAYOUT.pad.h, PAD_COLOR, 0.18)
       .setStrokeStyle(2, PAD_COLOR).setDepth(2)
-      .setInteractive({ useHandCursor: true, draggable: true });
+      .setInteractive({ useHandCursor: true, draggable: true }));
     r.on('pointerdown', (p: Phaser.Input.Pointer) => {
       if (p.rightButtonDown() && this.sim.pads[index].slot !== null) removePad(this.sim, index);
     });
@@ -669,18 +714,19 @@ export class MainScene extends Phaser.Scene {
       this.dragging = { index, origin };
       r.setDepth(5);
     });
-    r.on('drag', (_p: Phaser.Input.Pointer, x: number, y: number) => {
-      if (this.dragging?.index === index) r.setPosition(x, y);
+    r.on('drag', (p: Phaser.Input.Pointer) => {
+      if (this.dragging?.index === index) { const w = this.toWorld(p.x, p.y); r.setPosition(w.x, w.y); }
     });
     r.on('dragend', (p: Phaser.Input.Pointer) => {
       if (this.dragging?.index !== index) return;
       const { origin } = this.dragging;
       this.dragging = null;
       r.setDepth(2);
-      const slot = this.slotUnder(p.x, p.y);
+      const wp = this.toWorld(p.x, p.y);
+      const slot = this.slotUnder(wp.x, wp.y);
       const t = LAYOUT.tray;
       if (slot !== null && canPlacePad(this.sim, index, slot)) placePad(this.sim, index, slot);
-      else if (p.x >= t.x && p.x <= t.x + t.w) return; // dropped in the tray: stays there
+      else if (wp.x >= t.x && wp.x <= t.x + t.w) return; // dropped in the tray: stays there
       else if (origin !== null) placePad(this.sim, index, origin); // invalid drop: snap back
     });
     return r;
@@ -710,10 +756,10 @@ export class MainScene extends Phaser.Scene {
   }
 
   private makeCompObj(index: number) {
-    const box = this.add.rectangle(0, 0, LAYOUT.pad.w + 20, LAYOUT.pad.h, COMP_COLOR, 0.2)
+    const box = this.world(this.add.rectangle(0, 0, LAYOUT.pad.w + 20, LAYOUT.pad.h, COMP_COLOR, 0.2)
       .setStrokeStyle(2, COMP_COLOR).setDepth(2)
-      .setInteractive({ useHandCursor: true, draggable: true });
-    const label = this.add.text(0, 0, '', { ...FONT, fontSize: '11px' }).setOrigin(0.5).setDepth(2);
+      .setInteractive({ useHandCursor: true, draggable: true }));
+    const label = this.world(this.add.text(0, 0, '', { ...FONT, fontSize: '11px' }).setOrigin(0.5).setDepth(2));
     const obj = { box, label, dragged: false };
     box.on('pointerdown', (p: Phaser.Input.Pointer) => {
       obj.dragged = false;
@@ -736,8 +782,8 @@ export class MainScene extends Phaser.Scene {
       box.setDepth(5);
       label.setDepth(5);
     });
-    box.on('drag', (_p: Phaser.Input.Pointer, x: number, y: number) => {
-      if (this.compDragging?.index === index) box.setPosition(x, y);
+    box.on('drag', (p: Phaser.Input.Pointer) => {
+      if (this.compDragging?.index === index) { const w = this.toWorld(p.x, p.y); box.setPosition(w.x, w.y); }
     });
     box.on('dragend', (p: Phaser.Input.Pointer) => {
       if (this.compDragging?.index !== index) return;
@@ -745,10 +791,11 @@ export class MainScene extends Phaser.Scene {
       this.compDragging = null;
       box.setDepth(2);
       label.setDepth(2);
-      const slot = this.slotUnder(p.x, p.y);
+      const wp = this.toWorld(p.x, p.y);
+      const slot = this.slotUnder(wp.x, wp.y);
       const t = LAYOUT.tray;
       if (slot !== null && canPlaceCompactor(this.sim, index, slot)) placeCompactor(this.sim, index, slot);
-      else if (p.x >= t.x && p.x <= t.x + t.w) return;
+      else if (wp.x >= t.x && wp.x <= t.x + t.w) return;
       else if (origin !== null) placeCompactor(this.sim, index, origin);
       void this.save();
     });
@@ -855,10 +902,10 @@ export class MainScene extends Phaser.Scene {
     const r = dm.ringRadius * (1 - Math.pow(1 - p, 3));
     const a = 1 - p;
     // A soft light ring: a wide faint band, then the bright edge.
-    g.fillStyle(0xffffff, 0.12 * a).fillRect(0, LAYOUT.topBarH, LAYOUT.width, LAYOUT.height - LAYOUT.topBarH);
+    g.fillStyle(COLOR.text, 0.12 * a).fillRect(-LAYOUT.width, -LAYOUT.height, LAYOUT.width * 3, LAYOUT.height * 3);
     g.lineStyle(dm.ringWidth * 4, TIER_COLORS[4], 0.18 * a).strokeCircle(cx, cy, r);
     g.lineStyle(dm.ringWidth * 2, TIER_COLORS[4], 0.4 * a).strokeCircle(cx, cy, r);
-    g.lineStyle(dm.ringWidth, 0xffffff, 0.9 * a).strokeCircle(cx, cy, r);
+    g.lineStyle(dm.ringWidth, COLOR.text, 0.9 * a).strokeCircle(cx, cy, r);
     this.momentText.setText(this.moment.text).setVisible(true)
       .setAlpha(Math.min(1, a * 2)).setScale(1 + 0.15 * (1 - Math.pow(1 - p, 2)));
   }
@@ -895,7 +942,8 @@ export class MainScene extends Phaser.Scene {
       console.log(`gap: ${formatDuration(gap)} → ${how}`);
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
-    if (this.stressFill) fillEmpty(s);
+    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % 5) as Tier; });
+    else if (this.stressFill) fillEmpty(s);
     const scale = this.visualScale();
     this.visualNow += deltaMs * scale;
     this.sparks.timeScale = scale;
@@ -904,6 +952,7 @@ export class MainScene extends Phaser.Scene {
     this.drawMoment();
     this.syncPads();
     this.syncCompactors();
+    this.updateZoom();
     this.draw();
 
     this.coinsText.setText(`${formatNumber(s.coins)} coins`);
@@ -929,6 +978,10 @@ export class MainScene extends Phaser.Scene {
     while (buyMiner(s));
     s.coins = 0;
     this.stressFill = true;
+    // Worst case for the look (M12): every tier on the belt with bloom, and the top mastery outline on all.
+    s.tierCap = s.settings.tierValues.length - 1;
+    s.tierMerges.fill(s.settings.look.masteryThresholds[s.settings.look.masteryThresholds.length - 1]);
+    this.stressTiers = true;
     const warmMs = 20000;
     const measureMs = s.settings.debug.fpsAverageSeconds * 1000;
     this.time.delayedCall(warmMs, () => {
@@ -943,7 +996,8 @@ export class MainScene extends Phaser.Scene {
       this.time.delayedCall(measureMs, () => {
         this.events.off('postupdate', onFrame);
         const secs = (performance.now() - t0) / 1000;
-        console.log(`FPSTEST avgFps=${(frames / secs).toFixed(1)} seconds=${secs.toFixed(1)} minItems=${minItems}`);
+        console.log(`FPSTEST avgFps=${(frames / secs).toFixed(1)} seconds=${secs.toFixed(1)} minItems=${minItems} ` +
+          `bloom=${s.settings.look.bloom > 0 ? 'on' : 'off'} tiers=${new Set(s.slots).size}`);
       });
     });
   }
@@ -953,48 +1007,83 @@ export class MainScene extends Phaser.Scene {
     return this.panel?.averageFps() ?? 0;
   }
 
+  /** Geode background (M12): redrawn only when the Smelt Down count changes (each one adds a ring). */
+  private drawGeode(): void {
+    const s = this.sim;
+    if (this.ringsDrawn === s.smelts) return;
+    this.ringsDrawn = s.smelts;
+    const g = this.bgGfx;
+    const r = s.settings.look.rings;
+    g.clear();
+    g.fillStyle(COLOR.background).fillRect(-LAYOUT.width, -LAYOUT.height, LAYOUT.width * 3, LAYOUT.height * 3);
+    for (const ring of geodeRings(s.settings, s.smelts, GEODE.x, GEODE.y)) {
+      g.fillStyle(ring.fill).fillPoints(ring.points, true);
+      if (ring.hue !== null) {
+        g.fillStyle(ring.hue, r.hueAlpha).fillPoints(ring.points, true);
+        g.lineStyle(2, ring.hue, 0.6).strokePoints(ring.points, true);
+      } else {
+        g.lineStyle(1, COLOR.rails, 0.35).strokePoints(ring.points, true);
+      }
+    }
+    console.log(`geode: ${s.smelts} Smelt Down ring${s.smelts === 1 ? '' : 's'}`);
+  }
+
   private draw(): void {
     const g = this.gfx;
     const s = this.sim;
     const n = s.slots.length;
     g.clear();
+    this.drawGeode();
 
-    // Belt
-    g.fillStyle(0x1f2430);
-    g.fillRect(LAYOUT.beltX, slotTop(0), LAYOUT.beltW, slotTop(n) - slotTop(0));
-    g.lineStyle(1, 0x2c3342);
+    // Belt: dark track, slot lines, rails either side.
+    const top = slotTop(0);
+    const bottom = slotTop(n);
+    g.fillStyle(COLOR.belt);
+    g.fillRect(LAYOUT.beltX, top, LAYOUT.beltW, bottom - top);
+    g.lineStyle(1, COLOR.rails, 0.6);
     for (let i = 0; i <= n; i++) g.lineBetween(LAYOUT.beltX, slotTop(i), LAYOUT.beltX + LAYOUT.beltW, slotTop(i));
+    g.lineStyle(3, COLOR.rails);
+    g.lineBetween(LAYOUT.beltX - 1, top, LAYOUT.beltX - 1, bottom);
+    g.lineBetween(LAYOUT.beltX + LAYOUT.beltW + 1, top, LAYOUT.beltX + LAYOUT.beltW + 1, bottom);
 
     // Vault
     const v = LAYOUT.vault;
-    g.fillStyle(0xc9a227);
-    g.fillRect(v.x, v.y, v.w, v.h);
+    g.fillStyle(TIER_COLORS[2]);
+    g.fillRoundedRect(v.x, v.y, v.w, v.h, 6);
 
     // Miners: body + progress bar; brighter when holding an item.
     for (const m of s.miners) {
       const y = slotTop(m.slot);
       const holding = m.progress >= 1;
-      g.fillStyle(holding ? 0x5b6b85 : 0x3a4458);
+      g.fillStyle(holding ? COLOR.rails : COLOR.belt);
       g.fillRect(LAYOUT.miner.x, y, LAYOUT.miner.w, LAYOUT.slotH);
-      g.fillStyle(0x9aa3ad);
+      g.lineStyle(1, COLOR.rails).strokeRect(LAYOUT.miner.x, y, LAYOUT.miner.w, LAYOUT.slotH);
+      g.fillStyle(COLOR.dim);
       g.fillRect(LAYOUT.miner.x + 4, y + LAYOUT.slotH - 6, (LAYOUT.miner.w - 8) * Math.min(1, m.progress), 3);
     }
 
     // Tray background
     const tr = LAYOUT.tray;
-    g.fillStyle(0x161a22);
+    g.fillStyle(COLOR.rings, 0.85);
     g.fillRect(tr.x, slotTop(0), tr.w, (s.compactors.length > 0 ? COMP_TRAY_Y + 100 : 340) - slotTop(0));
 
     // Items, sliding from the slot above when they moved last tick; squash-and-pop after a merge.
+    // Each tier has its own silhouette and a soft bloom that grows with the tier (M12).
     const ig = this.itemGfx;
+    const gg = this.glowGfx;
     ig.clear();
+    gg.clear();
     const j = s.settings.juice;
+    const look = s.settings.look;
+    const bloom = look.bloom > 0;
     const now = this.visualNow;
     const frac = Math.min(1, Math.max(0, s.acc));
-    const size = 18;
+    const mastery = TIER_COLORS.map((_, t) => masteryLevel(s, t));
+    const outline = [COLOR.dim, COLOR.text, COLOR.accent];
     for (let i = 0; i < n; i++) {
       const t = s.slots[i];
       if (t === null) continue;
+      const size = look.tierSizePx[Math.min(t, look.tierSizePx.length - 1)];
       const offset = s.moved[i] ? (frac - 1) * LAYOUT.slotH : 0;
       const age = (now - this.popStart[i]) / j.popMs;
       const k = age >= 0 && age < 1 ? Math.sin(Math.PI * age) * (j.popScale - 1) : 0;
@@ -1002,8 +1091,28 @@ export class MainScene extends Phaser.Scene {
       const h = size * (1 + k * 0.5);
       const cx = LAYOUT.beltX + LAYOUT.beltW / 2;
       const cy = slotTop(i) + LAYOUT.slotH / 2 + offset;
-      ig.fillStyle(TIER_COLORS[t]);
-      ig.fillRect(cx - w / 2, cy - h / 2, w, h);
+      const color = TIER_COLORS[t];
+      const glow = look.glowPx[Math.min(t, look.glowPx.length - 1)];
+      if (bloom && glow > 0) {
+        for (let L = look.glowLayers; L >= 1; L--) {
+          const grow = (2 * glow * L) / look.glowLayers;
+          gg.fillStyle(color, look.glowAlpha).fillPoints(shapeAt(t, cx, cy, w + grow, h + grow), true);
+        }
+      }
+      const pts = shapeAt(t, cx, cy, w, h);
+      ig.fillStyle(color).fillPoints(pts, true);
+      if (t === 0) ig.lineStyle(2, COLOR.background).strokePoints(pts, true); // iron: dark outline
+      if (t === 4) {
+        ig.lineStyle(1, COLOR.background, 0.45);
+        for (const [a, b] of DIAMOND_FACETS) ig.lineBetween(cx + a.x * w, cy + a.y * h, cx + b.x * w, cy + b.y * h);
+      }
+      // Tier mastery: a new outline at 1K, 10K and 100K merges of this tier.
+      const lv = mastery[t];
+      if (lv > 0) {
+        const px = look.masteryOutlinePx[lv - 1];
+        ig.lineStyle(px, outline[lv - 1]).strokePoints(shapeAt(t, cx, cy, w + 2 + px * 2, h + 2 + px * 2), true);
+        if (lv >= 3) ig.lineStyle(1, COLOR.accent, 0.45).strokePoints(shapeAt(t, cx, cy, w + 10, h + 10), true);
+      }
     }
 
     // Pad timers: a thin bar right of the belt.
@@ -1014,5 +1123,20 @@ export class MainScene extends Phaser.Scene {
       ig.fillRect(LAYOUT.beltX + LAYOUT.beltW + 8, slotTop(p.slot) + 2 + (LAYOUT.slotH - 4) * (1 - frac2), 3,
         (LAYOUT.slotH - 4) * frac2);
     }
+  }
+
+  /** Camera zoom (M12): the world zooms out a little with each Depth; the UI stays put. */
+  private updateZoom(): void {
+    const cam = this.cameras.main;
+    const target = depthZoom(this.sim.settings, this.sim.depth);
+    const z = this.prefs.reduceMotion || Math.abs(cam.zoom - target) < 0.001
+      ? target : cam.zoom + (target - cam.zoom) * this.sim.settings.look.zoomLerp;
+    if (z !== cam.zoom) cam.setZoom(z);
+  }
+
+  /** The world point under a screen point (the world camera is zoomed). */
+  private toWorld(x: number, y: number): { x: number; y: number } {
+    const p = this.cameras.main.getWorldPoint(x, y);
+    return { x: p.x, y: p.y };
   }
 }

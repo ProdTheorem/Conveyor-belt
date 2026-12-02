@@ -50,9 +50,19 @@ function devFiles(): Plugin {
   };
 }
 
+/** Ships the font license (M12: Rubik and JetBrains Mono are OFL) next to the built game. */
+function fontLicense(): Plugin {
+  return {
+    name: 'font-license',
+    generateBundle() {
+      this.emitFile({ type: 'asset', fileName: 'OFL.txt', source: fs.readFileSync('OFL.txt', 'utf8') });
+    },
+  };
+}
+
 export default defineConfig({
   base: './',
-  plugins: [devFiles()],
+  plugins: [devFiles(), fontLicense()],
   server: { port: 5173, strictPort: true },
   build: { outDir: 'dist', chunkSizeWarningLimit: 2000 },
 });

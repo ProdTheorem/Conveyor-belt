@@ -108,6 +108,8 @@ export interface SimState {
   depth: number;
   /** Smelt Downs done (each raises the belt cap and sets the next threshold). */
   smelts: number;
+  /** Tier mastery (M12): merges of each tier's items, lifetime (kept through Smelt Down). Cosmetic only. */
+  tierMerges: number[];
   /** Card ids picked this run, in order. */
   cardsPicked: string[];
   /** Cards picked in earlier runs: Factory Level = this + cardsPicked.length, kept through Smelt Down. */
@@ -170,6 +172,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     cores: 0,
     depth: 0,
     smelts: 0,
+    tierMerges: new Array(settings.tierValues.length).fill(0),
     cardsPicked: [],
     factoryLevelKept: 0,
     blueprint: null,
@@ -444,6 +447,7 @@ export function pop(s: SimState): number {
         s.moved[i - 1] = false;
         s.moved[i - 2] = false;
         itemEntered(s, i);
+        s.tierMerges[t]++;
         if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: out });
         total++;
         merged = true;
@@ -659,4 +663,10 @@ export function fillEmpty(s: SimState): void {
 
 export function addDebugCoins(s: SimState): void {
   earn(s, s.settings.debug.addCoins);
+}
+
+/** Tier mastery level (M12): 0, then 1, 2, 3 at 1K, 10K, 100K merges of that tier. */
+export function masteryLevel(s: SimState, tier: number): number {
+  const n = s.tierMerges[tier] ?? 0;
+  return s.settings.look.masteryThresholds.filter((t) => n >= t).length;
 }
