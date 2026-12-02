@@ -51,7 +51,7 @@ export function geodeRings(settings: Settings, smelts: number, cx: number, cy: n
 
 /**
  * Unit silhouette per tier (M9 shapes), scaled so its size is 1: iron a rough square, copper a circle, gold a
- * hexagon, emerald an octagon, diamond a faceted kite.
+ * hexagon, emerald an octagon, diamond a faceted kite; M14: Prism a triangle, Starstone an 8-point star.
  */
 export const TIER_SHAPES: Pt[][] = [
   // Iron: rough square
@@ -65,6 +65,10 @@ export const TIER_SHAPES: Pt[][] = [
   regular(8, Math.PI / 8),
   // Diamond: kite, wide top, long point down
   [{ x: 0, y: -0.5 }, { x: 0.42, y: -0.18 }, { x: 0, y: 0.5 }, { x: -0.42, y: -0.18 }],
+  // Prism: triangle, point up
+  [{ x: 0, y: -0.5 }, { x: 0.5, y: 0.4 }, { x: -0.5, y: 0.4 }],
+  // Starstone: 8-point star
+  star(8, 0.5, 0.22),
 ];
 
 /** Facet lines inside the diamond kite (pairs of points). */
@@ -75,6 +79,16 @@ export const DIAMOND_FACETS: [Pt, Pt][] = [
   [{ x: 0, y: -0.5 }, { x: -0.16, y: -0.18 }],
   [{ x: 0, y: -0.5 }, { x: 0.16, y: -0.18 }],
 ];
+
+function star(points: number, outer: number, inner: number): Pt[] {
+  const out: Pt[] = [];
+  for (let i = 0; i < points * 2; i++) {
+    const a = -Math.PI / 2 + (i / (points * 2)) * Math.PI * 2;
+    const r = i % 2 === 0 ? outer : inner;
+    out.push({ x: Math.cos(a) * r, y: Math.sin(a) * r });
+  }
+  return out;
+}
 
 function regular(n: number, start: number): Pt[] {
   const out: Pt[] = [];

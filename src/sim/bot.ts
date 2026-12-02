@@ -5,7 +5,7 @@ import type { CardId, SimState, VeinId } from './sim';
 import {
   createState, tick, placePad, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
   minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, padHoldTicks, diamondsPerSecond, minersBlocked,
-  removePad, isRock, addMiner, beltCap, newPad,
+  removePad, isRock, addMiner, beltCap, newPad, compactorOutput,
 } from './sim';
 import { pickVein, veinRocks } from './veins';
 import { UpgradeId, buy, costAt, isMaxed, level } from './shop';
@@ -133,7 +133,10 @@ const CARD_PRIORITY: CardId[] = [
   'minerRate', 'beltLevel', 'padHold', 'vault', 'freeMiner', 'ironValue', 'popSkip', 'compactorNeed', 'offlineCap', 'freePad',
 ];
 
-/** Upgrades the bot considers, with a weight on their price (lower = bought sooner). */
+/**
+ * Upgrades the bot considers, with a weight on their price (lower = bought sooner). Tier unlocks up to diamond
+ * open new merges and are bought early; Prism and Starstone (M14) only add value to diamonds, so they weigh 1.
+ */
 const WANT: { id: UpgradeId; weight: number }[] = [
   { id: 'tierUnlock', weight: 0.5 },
   { id: 'miners', weight: 1 },
@@ -145,6 +148,12 @@ const WANT: { id: UpgradeId; weight: number }[] = [
   { id: 'compactors', weight: 1 },
 ];
 
+/** The bot's Compactors run at this Depth and emit diamonds or better. */
+function compactorsMakeDiamonds(s: SimState): boolean {
+  const tier = minerTier(s);
+  return compactorTiers(s).includes(tier) && compactorOutput(s, tier) >= s.settings.diamondTier;
+}
+
 function useful(s: SimState, id: UpgradeId): boolean {
   if (isMaxed(s, id)) return false;
   switch (id) {
@@ -153,6 +162,10 @@ function useful(s: SimState, id: UpgradeId): boolean {
     case 'pads': return s.pads.length < BOT_PADS;
     case 'deepDrill': return minerRateRaw(s) < minerRateCap(s) - 1e-9;
     case 'compactors': return compactorTiers(s).includes(minerTier(s));
+    // Prism and Starstone (M14): a pad then holds diamonds for a merge, and diamonds a Compactor emits mid-belt
+    // queue up behind it (at Depth 2, gold → diamond, diamonds/s fell from 0.92 to 0.44). So the bot skips them
+    // while its Compactors make diamonds.
+    case 'tierUnlock': return s.tierCap < s.settings.diamondTier || !compactorsMakeDiamonds(s);
     default: return true;
   }
 }
@@ -218,7 +231,8 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
       let best = Infinity;
       for (const w of WANT) {
         if (!useful(s, w.id)) continue;
-        const c = costAt(s, w.id, level(s, w.id)) * w.weight;
+        const weight = w.id === 'tierUnlock' && s.tierCap >= s.settings.diamondTier ? 1 : w.weight;
+        const c = costAt(s, w.id, level(s, w.id)) * weight;
         if (c < best) { best = c; pick = w.id; }
       }
       if (!pick || costAt(s, pick, level(s, pick)) > s.coins) break;
@@ -232,6 +246,10 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
   const play = (seconds: number) => {
     const end = s.time + seconds;
     while (s.time < end) tick(s);
+    // First item made of each tier above diamond (M14): a merge of the tier below.
+    for (let tier = settings.diamondTier + 1; tier < settings.tierValues.length; tier++) {
+      if (s.tierMerges[tier - 1] > 0) note(`made:${TIER_NAMES[tier]}`);
+    }
   };
 
   const sessionLen = (DAY * (1 - o.offlineShare)) / o.sessionsPerDay;

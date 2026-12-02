@@ -1,10 +1,13 @@
 // Pure simulation. Never import Phaser here.
 import type { Settings } from './settings';
 
-/** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond. */
+/** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond, 5 Prism, 6 Starstone. */
 export type Tier = number;
 
-export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond'];
+export const TIER_NAMES = ['Iron', 'Copper', 'Gold', 'Emerald', 'Diamond', 'Prism', 'Starstone'];
+
+/** Items a pop merges into one (the core rule: 3 identical items). */
+export const MERGE_SIZE = 3;
 
 /** The 10 cards (CLAUDE.md §3). Their numbers live in settings.cards. */
 export const CARD_IDS = [
@@ -404,23 +407,36 @@ function earn(s: SimState, amount: number): void {
 function sell(s: SimState, tier: Tier): void {
   earn(s, itemValue(s, tier));
   s.itemsSold++;
-  if (tier === s.settings.tierValues.length - 1) {
-    s.diamondsSold++;
-    s.diamondsSoldRun++;
-    s.diamondBucket++;
-    checkDiamondMoment(s);
+  const n = diamondWorth(s, tier);
+  if (n > 0) {
+    const before = s.diamondsSold;
+    s.diamondsSold += n;
+    s.diamondsSoldRun += n;
+    s.diamondBucket += n;
+    checkDiamondMoment(s, before);
   }
 }
 
 /**
+ * Real diamonds an item holds (M14): 1 per diamond, 3 per Prism (3 diamonds merged), 9 per Starstone;
+ * 0 below diamond. Selling it adds this to the goal counter.
+ */
+export function diamondWorth(s: SimState, tier: Tier): number {
+  const d = s.settings.diamondTier;
+  return tier >= d ? Math.pow(MERGE_SIZE, tier - d) : 0;
+}
+
+/**
  * Diamond Moment (M11): fires on the session's first diamond and when diamonds sold reaches each threshold.
- * Diamonds sold only ever rises by 1 per sale, so each threshold is hit exactly once (never twice).
+ * Diamonds sold only ever rises, so each threshold is crossed exactly once (never twice). A Prism or Starstone
+ * adds 3 or 9 at once, so a threshold counts as reached when the sale crosses it (before < threshold ≤ after).
  * Both on the same sale fire one moment.
  */
-function checkDiamondMoment(s: SimState): void {
+function checkDiamondMoment(s: SimState, before: number): void {
   const first = !s.sessionDiamond;
   s.sessionDiamond = true;
-  const threshold = s.settings.diamondMoment.thresholds.includes(s.diamondsSold) ? s.diamondsSold : null;
+  const crossed = s.settings.diamondMoment.thresholds.filter((t) => before < t && t <= s.diamondsSold);
+  const threshold = crossed.length > 0 ? crossed[crossed.length - 1] : null;
   if (!first && threshold === null) return;
   s.diamondMoments.push({ diamondsSold: s.diamondsSold, threshold, first });
 }

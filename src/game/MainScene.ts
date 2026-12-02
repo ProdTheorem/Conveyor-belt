@@ -1005,7 +1005,7 @@ export class MainScene extends Phaser.Scene {
       console.log(`gap: ${formatDuration(gap)} → ${how}`);
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
-    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % 5) as Tier; });
+    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % s.settings.tierValues.length) as Tier; });
     else if (this.stressFill) fillEmpty(s);
     const scale = this.visualScale();
     this.visualNow += deltaMs * scale;

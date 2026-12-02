@@ -10,7 +10,8 @@
   "minerCountStart": 1,
   "minerCountMax": 6,
   "minerSlots": [0, 3, 6, 9, 12, 15],
-  "tierValues": [1, 4, 16, 64, 256],
+  "tierValues": [1, 4, 16, 64, 256, 1024, 4096],
+  "diamondTier": 4,
   "tierCapStart": 1,
   "vaultMultiplier": 1,
   "coreBonus": 0.25,
@@ -81,7 +82,7 @@
     "pad": { "base": 25, "growth": 3 },
     "padHold": { "base": 40, "growth": 1.6 },
     "compactor": { "base": 20000, "growth": 3 },
-    "tierUnlock": [200, 4000, 50000]
+    "tierUnlock": [200, 4000, 50000, 2000000, 50000000]
   },
   "juice": {
     "popScale": 1.25,
@@ -93,7 +94,7 @@
     "popSoundMs": 90,
     "popVolume": 0.25,
     "maxSoundsPerFrame": 1,
-    "sparks": [4, 8, 14, 20, 30],
+    "sparks": [4, 8, 14, 20, 30, 40, 50],
     "sparkSpeed": 140,
     "sparkLifeMs": 350
   },
@@ -113,10 +114,10 @@
   },
   "look": {
     "bloom": 1,
-    "glowPx": [0, 2, 4, 6, 10],
+    "glowPx": [0, 2, 4, 6, 10, 12, 14],
     "glowLayers": 3,
     "glowAlpha": 0.22,
-    "tierSizePx": [14, 15, 16, 18, 20],
+    "tierSizePx": [14, 15, 16, 18, 20, 22, 24],
     "depthZoom": [1, 0.95, 0.9, 0.85],
     "zoomLerp": 0.05,
     "masteryThresholds": [1000, 10000, 100000],
