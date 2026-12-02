@@ -126,16 +126,35 @@ describe('M3 shop', () => {
     expect(long.diamonds).toBeGreaterThan(0);
   });
 
-  it('miners blocked %: 0 on an idle belt, high when miners outrun the belt', () => {
+  it('miners blocked %: 0 on an idle belt, high when miners outrun the belt (supply cap off)', () => {
     const idle = createState(defaultSettings());
     run(idle, 20);
     expect(minersBlocked(idle)).toBe(0);
     const st = defaultSettings();
     st.minerRate = 10;
+    st.minerSupplyCap = 99;
     const busy = createState(st);
     busy.coins = 1e9;
     buy(busy, 'miners', 'max');
     run(busy, 20);
     expect(minersBlocked(busy)).toBeGreaterThan(0.5);
+  });
+
+  it('supply cap: miners together drop at most minerSupplyCap × belt speed; belt speed reopens miner speed', () => {
+    const st = defaultSettings();
+    const s = createState(st);
+    s.coins = 1e15;
+    buy(s, 'miners', 'max');
+    buy(s, 'beltSpeed', 'bulk'); // 10 levels: 12.4 slots/s
+    buy(s, 'minerSpeed', 'max');
+    expect(s.levels.minerSpeed).toBeGreaterThan(0);
+    expect(isMaxed(s, 'minerSpeed')).toBe(true);
+    expect(minerRate(s) * s.miners.length).toBeCloseTo(st.minerSupplyCap * beltSpeed(s), 9);
+    const before = s.itemsSold;
+    run(s, 60);
+    expect((s.itemsSold - before) / 60).toBeLessThanOrEqual(st.minerSupplyCap * beltSpeed(s) * 1.05);
+    buy(s, 'beltSpeed', 1);
+    expect(isMaxed(s, 'minerSpeed')).toBe(false);
+    expect(buy(s, 'minerSpeed', 'max')).toBeGreaterThan(0);
   });
 });

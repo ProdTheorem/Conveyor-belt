@@ -1,6 +1,6 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { addMiner, beltSpeed, minerRate, padHoldTicks } from './sim';
+import { addMiner, beltSpeed, minerRate, minerRateRaw, minerRateCap, supplyCap, padHoldTicks } from './sim';
 
 export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
@@ -43,7 +43,12 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
       while (st.beltSpeed * Math.pow(st.beltSpeedGrowth, n) < st.beltSpeedCap && n < 1000) n++;
       return n;
     }
-    case 'minerSpeed': return Infinity;
+    case 'minerSpeed': {
+      // Capped by supply: levels past the first one that reaches the cap do nothing until the belt is faster.
+      let n = 0;
+      while (st.minerRate * Math.pow(st.minerRateGrowth, n) < minerRateCap(s) && n < 1000) n++;
+      return Math.max(n, s.levels.minerSpeed);
+    }
   }
 }
 
@@ -114,15 +119,17 @@ export function describe(s: SimState, id: UpgradeId): string {
   const fmt = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
   const maxed = isMaxed(s, id);
   switch (id) {
-    case 'miners': return `${s.miners.length}/${st.minerCountMax} miners`;
+    case 'miners': {
+      const supply = minerRate(s) * s.miners.length;
+      return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
+    }
     case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
     case 'tierUnlock':
       return maxed ? `Up to ${TIER_NAMES[s.tierCap]}` : `Up to ${TIER_NAMES[s.tierCap]} → ${TIER_NAMES[s.tierCap + 1]}`;
     case 'minerSpeed': {
       const now = minerRate(s);
-      const cap = beltSpeed(s);
-      const capped = now >= cap ? ' (1/tick max)' : '';
-      return `${fmt(Math.min(now, cap))} → ${fmt(now * st.minerRateGrowth)} drops/s${capped}`;
+      if (maxed) return `${fmt(now)} drops/s (capped: buy belt speed)`;
+      return `${fmt(now)} → ${fmt(Math.min(minerRateRaw(s) * st.minerRateGrowth, minerRateCap(s)))} drops/s`;
     }
     case 'beltSpeed': {
       const now = beltSpeed(s);

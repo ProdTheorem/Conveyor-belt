@@ -6,6 +6,7 @@
   "maxTicksPerFrame": 200,
   "minerRate": 1.0,
   "minerRateGrowth": 1.15,
+  "minerSupplyCap": 0.8,
   "minerCountStart": 1,
   "minerCountMax": 6,
   "minerSlots": [0, 3, 6, 9, 12, 15],

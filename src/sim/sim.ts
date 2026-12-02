@@ -102,9 +102,24 @@ export function beltSpeed(s: SimState): number {
   return Math.min(st.beltSpeed * Math.pow(st.beltSpeedGrowth, s.levels.beltSpeed), st.beltSpeedCap);
 }
 
-/** Drops per second per miner, before the 1-per-tick limit. */
-export function minerRate(s: SimState): number {
+/** Drops per second per miner from upgrades alone, before the supply cap. */
+export function minerRateRaw(s: SimState): number {
   return s.settings.minerRate * Math.pow(s.settings.minerRateGrowth, s.levels.minerSpeed);
+}
+
+/** Most drops per second all miners together may make: minerSupplyCap × belt speed. */
+export function supplyCap(s: SimState): number {
+  return s.settings.minerSupplyCap * beltSpeed(s);
+}
+
+/** Most drops per second one miner may make: the supply cap shared by the miners you own. */
+export function minerRateCap(s: SimState): number {
+  return supplyCap(s) / Math.max(1, s.miners.length);
+}
+
+/** Drops per second per miner: the upgraded rate, capped so full supply stays near belt capacity. */
+export function minerRate(s: SimState): number {
+  return Math.min(minerRateRaw(s), minerRateCap(s));
 }
 
 export function padHoldTicks(s: SimState): number {
