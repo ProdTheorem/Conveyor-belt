@@ -1,7 +1,7 @@
 // Onboarding guide panel (SPEC_PHASE2 M15): one step at a time, a pulsing outline on what to click, and Skip.
 import Phaser from 'phaser';
 import type { SimState } from '../sim/sim';
-import type { ShopTab } from '../sim/shop';
+import { TABS, type ShopTab } from '../sim/shop';
 import { GUIDE_STEPS, GUIDE_TEXT, GuideStep, guideStep, skipGuide, updateGuide } from '../sim/guide';
 import { COLOR, CSS, FONT_TEXT } from './palette';
 
@@ -48,18 +48,18 @@ export class GuideUi {
     this.hl = scene.add.graphics().setDepth(21);
   }
 
-  /** A shop tab was opened. */
-  tabOpened(tab: ShopTab): void {
-    if (this.shown === 'tabs') this.tabsSeen.add(tab);
+  /** A shop tab was opened. The Seals tab (M16) is not one the guide asks for. */
+  tabOpened(tab: string): void {
+    if (this.shown === 'tabs' && isShopTab(tab)) this.tabsSeen.add(tab);
   }
 
   /**
    * Moves the guide on and draws it. `target` gives the screen rectangle to outline for a step (or null),
    * `openTab` is the shop tab showing now. Hidden while `blocked` (an overlay is up).
    */
-  update(now: number, target: (step: GuideStep) => Rect | null, openTab: ShopTab, blocked: boolean, reduceMotion: boolean): void {
+  update(now: number, target: (step: GuideStep) => Rect | null, openTab: string, blocked: boolean, reduceMotion: boolean): void {
     const s = this.sim();
-    if (this.shown === 'tabs') this.tabsSeen.add(openTab);
+    if (this.shown === 'tabs' && isShopTab(openTab)) this.tabsSeen.add(openTab);
     if (updateGuide(s, this.tabsSeen)) {
       console.log(`guide: ${guideStep(s) ?? 'done'}`);
       this.onChange();
@@ -68,7 +68,7 @@ export class GuideUi {
     if (step !== this.shown) {
       this.shown = step;
       this.tabsSeen.clear();
-      if (step === 'tabs') this.tabsSeen.add(openTab);
+      if (step === 'tabs' && isShopTab(openTab)) this.tabsSeen.add(openTab);
     }
     const visible = step !== null && !blocked;
     this.root.setVisible(visible);
@@ -85,4 +85,9 @@ export class GuideUi {
     const a = reduceMotion ? 0.9 : 0.55 + 0.4 * Math.sin(now / 200);
     this.hl.lineStyle(3, COLOR.accent, a).strokeRoundedRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 6);
   }
+}
+
+/** True for the shop tabs the guide knows (not the Seals tab, M16). */
+function isShopTab(tab: string): tab is ShopTab {
+  return (TABS as readonly string[]).includes(tab);
 }

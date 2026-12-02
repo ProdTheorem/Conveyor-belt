@@ -1,11 +1,11 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { CharmId, OfflineReward, SimState, Tier, Vein } from './sim';
+import type { CharmId, OfflineReward, Order, SealLevels, SimState, Tier, Vein } from './sim';
 import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
 import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 10;
+export const SAVE_VERSION = 11;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -47,6 +47,16 @@ export interface SaveData {
   nuggetBoostUntil: number;
   nuggetRngState: number;
   guideStep: number;
+  /** M16: order cards, their RNG, Seals, Seal upgrades, the Foreman and its switch, and the arrival rates. */
+  orders: Order[];
+  orderRngState: number;
+  orderCursor: number;
+  seals: number;
+  sealLevels: SealLevels;
+  foreman: boolean;
+  autoReroll: boolean;
+  arrivalRates: number[];
+  arrivalBucket: number[];
   rngState: number;
   popRngState: number;
   pendingOverlays: number;
@@ -114,6 +124,15 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     nuggetBoostUntil: s.nuggetBoostUntil,
     nuggetRngState: s.nuggetRngState,
     guideStep: s.guideStep,
+    orders: copyOrders(s.orders),
+    orderRngState: s.orderRngState,
+    orderCursor: s.orderCursor,
+    seals: s.seals,
+    sealLevels: { ...s.sealLevels },
+    foreman: s.foreman,
+    autoReroll: s.autoReroll,
+    arrivalRates: [...s.arrivalRates],
+    arrivalBucket: [...s.arrivalBucket],
     rngState: s.rngState,
     popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
@@ -144,6 +163,10 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     muted: prefs.muted,
     reduceMotion: prefs.reduceMotion,
   };
+}
+
+function copyOrders(orders: Order[]): Order[] {
+  return orders.map((o) => ({ parts: o.parts.map((p) => ({ ...p })), lastFillAt: o.lastFillAt }));
 }
 
 export function saveJson(s: SimState, prefs: Prefs, now: number): string {
@@ -195,6 +218,20 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     guideStep: GUIDE_STEPS.length,
     cardOffer: d.cardOffer && d.cardOffer.every((c: string) => (CARD_IDS as readonly string[]).includes(c)) ? d.cardOffer : null,
   }),
+  // v11 (M16 Orders): no orders yet (they open on the next tick if the save has earned enough), no Seals, no
+  // Foreman, no arrivals measured (the first orders ask for the miners' ore).
+  10: (d) => ({
+    ...d,
+    orders: [],
+    orderRngState: (d.rngState ^ 0x3c6ef372) >>> 0,
+    orderCursor: 0,
+    seals: 0,
+    sealLevels: { padMax: 0, padHold: 0, orderSlot: 0, minerRate: 0 },
+    foreman: false,
+    autoReroll: false,
+    arrivalRates: (d.tierMerges as number[]).map(() => 0),
+    arrivalBucket: (d.tierMerges as number[]).map(() => 0),
+  }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -242,6 +279,15 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.nuggetBoostUntil = d.nuggetBoostUntil;
   s.nuggetRngState = d.nuggetRngState;
   s.guideStep = d.guideStep;
+  s.orders = copyOrders(d.orders);
+  s.orderRngState = d.orderRngState;
+  s.orderCursor = d.orderCursor;
+  s.seals = d.seals;
+  s.sealLevels = { ...d.sealLevels };
+  s.foreman = d.foreman;
+  s.autoReroll = d.autoReroll;
+  s.arrivalRates = s.arrivalRates.map((_, i) => d.arrivalRates[i] ?? 0);
+  s.arrivalBucket = s.arrivalBucket.map((_, i) => d.arrivalBucket[i] ?? 0);
   s.pendingOverlays = d.pendingOverlays;
   s.milestonesReached = d.milestonesReached;
   s.cardOffer = d.cardOffer ? [...d.cardOffer] : null;

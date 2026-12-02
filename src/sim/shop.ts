@@ -2,7 +2,7 @@
 import type { SimState } from './sim';
 import { newPad,
   TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
-  padHoldTicks, compactorNeed, minerRateBonus,
+  padHoldTicks, compactorNeed, minerRateBonus, padsMax,
 } from './sim';
 
 export type UpgradeId = 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold' | 'compactors';
@@ -49,7 +49,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
     case 'miners': return st.minerCountMax - st.minerCountStart - cardMiners(s);
-    case 'pads': return st.padsMax - st.padsStart;
+    case 'pads': return padsMax(s) - st.padsStart;
     case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'compactors': return st.compactor.max;
     case 'deepDrill': return Infinity;
@@ -147,7 +147,7 @@ export function describe(s: SimState, id: UpgradeId): string {
       if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax}, supply full: buy belt speed`;
       return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
-    case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
+    case 'pads': return `${s.pads.length}/${padsMax(s)} pads`;
     case 'compactors': {
       const n = compactorNeed(s);
       return `${s.compactors.length}/${st.compactor.max}: ${n} of a tier → 1 item ${st.compactor.tierJump} tiers up`;

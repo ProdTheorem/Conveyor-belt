@@ -24,6 +24,8 @@ import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSecon
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
+import { SEAL_UPGRADES, SealUpgradeId, buySeal, canBuySeal, describeSeal, sealCost, sealLevel, sealMaxLevel, sealMaxed, setAutoReroll } from '../sim/seals';
+import { OrdersUi } from './ordersUi';
 
 const PAD_COLOR = COLOR.accent;
 const COMP_COLOR = COLOR.dim;
@@ -49,6 +51,22 @@ const GEODE = { x: LAYOUT.beltX + LAYOUT.beltW / 2, y: (LAYOUT.slotY0 + LAYOUT.v
 /** Card progress bar in the top bar. */
 const PROG = { x: 740, w: 200 };
 
+/** Shop tabs on screen: the upgrade tabs, then the Seals tab (M16), paid in Seals. */
+type UiTab = ShopTab | 'Seals';
+const UI_TABS: UiTab[] = [...TABS, 'Seals'];
+/** Shop row height and step. */
+const ROW_H = 64;
+const ROW_STEP = 76;
+
+interface SealRow {
+  id: SealUpgradeId;
+  box: Phaser.GameObjects.Container;
+  glow: Phaser.GameObjects.Graphics;
+  title: Phaser.GameObjects.Text;
+  detail: Phaser.GameObjects.Text;
+  price: Phaser.GameObjects.Text;
+}
+
 interface ShopRow {
   id: UpgradeId;
   tab: ShopTab;
@@ -57,6 +75,11 @@ interface ShopRow {
   title: Phaser.GameObjects.Text;
   detail: Phaser.GameObjects.Text;
   price: Phaser.GameObjects.Text;
+}
+
+/** Width of one shop tab button: the tabs share the row, 4 px apart. */
+function tabWidth(w: number): number {
+  return (w - 4 * (UI_TABS.length - 1)) / UI_TABS.length;
 }
 
 export class MainScene extends Phaser.Scene {
@@ -90,10 +113,16 @@ export class MainScene extends Phaser.Scene {
   private lastPopMs = -Infinity;
   private coinsText!: Phaser.GameObjects.Text;
   private rateText!: Phaser.GameObjects.Text;
-  private shopTab: ShopTab = 'Miners';
+  private shopTab: UiTab = 'Miners';
   private buyMode: BuyMode = 1;
   private shopRows: ShopRow[] = [];
-  private tabButtons: { tab: ShopTab; bg: Phaser.GameObjects.Rectangle }[] = [];
+  private tabButtons: { tab: UiTab; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
+  /** M16: Seals tab rows, the Foreman's auto-reroll switch, the order cards, and the texts the Seals tab hides. */
+  private sealRows: SealRow[] = [];
+  private rerollSwitch!: Phaser.GameObjects.Text;
+  private sealNote!: Phaser.GameObjects.Text;
+  private helpText!: Phaser.GameObjects.Text;
+  private ordersUi!: OrdersUi;
   private modeButtons: { mode: BuyMode; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
   private blockedText!: Phaser.GameObjects.Text;
   private panel?: TestPanel;
@@ -227,6 +256,13 @@ export class MainScene extends Phaser.Scene {
       this.sparks.emitParticleAt(x, y, this.sim.settings.juice.sparks[2]);
       void this.save();
     });
+    // M16: order cards beside the Vault (UI camera: they don't zoom with Depth).
+    this.ordersUi = new OrdersUi(this, () => this.sim, (x, y, tier) => {
+      // Sparks live in the world (zoomed) camera; the cards are on the UI camera.
+      const at = this.toWorld(x, y);
+      this.sparks.particleTint = TIER_COLORS[tier];
+      this.sparks.emitParticleAt(at.x, at.y, this.sim.settings.juice.sparks[Math.min(tier, this.sim.settings.juice.sparks.length - 1)]);
+    }, () => void this.save());
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 16, 18, '', { ...FONT, fontSize: '13px', color: CSS.dim })
@@ -305,8 +341,8 @@ export class MainScene extends Phaser.Scene {
     });
 
     // Tabs
-    const tw = (w - 8) / TABS.length;
-    TABS.forEach((tab, i) => {
+    const tw = tabWidth(w);
+    UI_TABS.forEach((tab, i) => {
       const bx = x0 + i * (tw + 4);
       const bg = this.add.rectangle(bx, 104, tw, 30, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
@@ -315,8 +351,8 @@ export class MainScene extends Phaser.Scene {
           this.shopTab = tab;
           this.guide.tabOpened(tab);
         });
-      this.add.text(bx + tw / 2, 119, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
-      this.tabButtons.push({ tab, bg });
+      const text = this.add.text(bx + tw / 2, 119, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+      this.tabButtons.push({ tab, bg, text });
     });
 
     // Rows: each tab lays out its own rows from the top.
@@ -324,8 +360,8 @@ export class MainScene extends Phaser.Scene {
     for (const u of UPGRADES) {
       const k = perTab.get(u.tab) ?? 0;
       perTab.set(u.tab, k + 1);
-      const h = 64;
-      const box = this.add.container(x0, 150 + k * (h + 12));
+      const h = ROW_H;
+      const box = this.add.container(x0, 150 + k * ROW_STEP);
       const glow = this.add.graphics();
       const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
         .setInteractive({ useHandCursor: true })
@@ -339,8 +375,35 @@ export class MainScene extends Phaser.Scene {
       this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
     }
 
+    // Seals tab (M16): Seal upgrades, bought with Seals from filled orders.
+    SEAL_UPGRADES.forEach((u, k) => {
+      const box = this.add.container(x0, 150 + k * ROW_STEP);
+      const glow = this.add.graphics();
+      const bg = this.add.rectangle(0, 0, w, ROW_H, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => {
+          if (!p.leftButtonDown() || !buySeal(this.sim, u.id)) return;
+          console.log(`seals: bought ${u.name} (${this.sim.seals} Seals left)`);
+          void this.save();
+        });
+      const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
+      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim });
+      const price = this.add.text(w - 12, 9, '', { ...NUM, fontSize: '14px', color: CSS.accent, align: 'right' }).setOrigin(1, 0);
+      box.add([glow, bg, title, detail, price]);
+      this.sealRows.push({ id: u.id, box, glow, title, detail, price });
+    });
+    const swY = 150 + SEAL_UPGRADES.length * ROW_STEP;
+    this.rerollSwitch = this.add.text(x0, swY, '', { ...FONT, fontSize: '14px', color: CSS.text, backgroundColor: CSS.belt, padding: { x: 8, y: 5 } })
+      .setInteractive({ useHandCursor: true })
+      .on('pointerdown', (p: Phaser.Input.Pointer) => {
+        if (!p.leftButtonDown() || !setAutoReroll(this.sim, !this.sim.autoReroll)) return;
+        console.log(`foreman auto-reroll: ${this.sim.autoReroll ? 'on' : 'off'}`);
+        void this.save();
+      });
+    this.sealNote = this.add.text(x0, swY + 36, '', { ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w } });
+
     this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
-    this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt (not onto rocks). Right-click one to put it back. ' +
+    this.helpText = this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt (not onto rocks). Right-click one to put it back. ' +
       'Click a pad to set which tier it holds; click a Compactor to change its tier.', {
       ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
@@ -364,12 +427,12 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const x0 = LAYOUT.shop.x + 16;
     const w = LAYOUT.shop.w - 32;
-    const tw = (w - 8) / TABS.length;
-    const tab = (t: ShopTab): Rect => ({ x: x0 + TABS.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
+    const tw = tabWidth(w);
+    const tab = (t: ShopTab): Rect => ({ x: x0 + UI_TABS.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
     const row = (id: UpgradeId): Rect => {
       const u = UPGRADES.find((x) => x.id === id)!;
       const k = UPGRADES.filter((x) => x.tab === u.tab).indexOf(u);
-      return { x: x0, y: 150 + k * 76, w, h: 64 };
+      return { x: x0, y: 150 + k * ROW_STEP, w, h: ROW_H };
     };
     const inShop = (t: ShopTab, id: UpgradeId) => (this.shopTab === t ? row(id) : tab(t));
     switch (step) {
@@ -396,9 +459,45 @@ export class MainScene extends Phaser.Scene {
   private updateShop(): void {
     const s = this.sim;
     const w = LAYOUT.shop.w - 32;
-    const h = 64;
+    const h = ROW_H;
     const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
-    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
+    for (const b of this.tabButtons) {
+      b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
+      // Seals tab: a dot when a Seal upgrade is affordable.
+      if (b.tab === 'Seals') b.text.setText(SEAL_UPGRADES.some((u) => canBuySeal(s, u.id)) ? 'Seals •' : 'Seals');
+    }
+    const seals = this.shopTab === 'Seals';
+    for (const m of this.modeButtons) { m.bg.setVisible(!seals); m.text.setVisible(!seals); }
+    this.blockedText.setVisible(!seals);
+    this.helpText.setVisible(!seals);
+    this.charmLine.setVisible(!seals);
+    this.rerollSwitch.setVisible(seals);
+    this.sealNote.setVisible(seals);
+    for (const r of this.sealRows) {
+      r.box.setVisible(seals);
+      if (!seals) continue;
+      const u = SEAL_UPGRADES.find((x) => x.id === r.id)!;
+      const max = sealMaxLevel(s, r.id);
+      const maxed = sealMaxed(s, r.id);
+      const ok = canBuySeal(s, r.id);
+      r.title.setText(r.id === 'foreman' ? u.name : `${u.name}  ${Number.isFinite(max) ? `Lv ${sealLevel(s, r.id)}/${max}` : `Lv ${sealLevel(s, r.id)}`}`);
+      r.detail.setText(describeSeal(s, r.id));
+      const cost = sealCost(s, r.id);
+      r.price.setText(maxed ? (r.id === 'foreman' ? 'OWNED' : 'MAX') : `${cost} Seal${cost === 1 ? '' : 's'}`);
+      r.box.setAlpha(ok || maxed ? 1 : 0.4);
+      r.glow.clear();
+      if (ok) {
+        r.glow.lineStyle(8, GLOW, pulse).strokeRoundedRect(-3, -3, w + 6, h + 6, 6);
+        r.glow.lineStyle(2, GLOW, 1).strokeRect(0, 0, w, h);
+      }
+    }
+    if (seals) {
+      this.rerollSwitch.setText(s.foreman ? `Foreman auto-reroll: ${s.autoReroll ? 'On' : 'Off'}` : 'Auto-reroll: buy the Foreman first');
+      this.rerollSwitch.setAlpha(s.foreman ? 1 : 0.4);
+      this.sealNote.setText(`${formatNumber(s.seals)} Seals. Each filled order gives ${s.settings.seals.perOrder}. ` +
+        `Seals and these upgrades survive Smelt Down. Auto-reroll swaps an order no item has gone into for ` +
+        `${s.settings.orders.staleSeconds} s once its tier stops arriving (${Math.round(s.settings.orders.rerollCost * 100)}% of coins each).`);
+    }
     for (const b of this.modeButtons) {
       b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN, b.mode === this.buyMode ? BTN_ON_ALPHA : 1);
       if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
@@ -779,7 +878,8 @@ export class MainScene extends Phaser.Scene {
     this.smeltUi.body.setText([
       'Resets: coins, upgrades, pads, Compactors, cards.',
       `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}), Factory Lv ${factoryLevel(s)},`,
-      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout, charms.`,
+      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout, charms,`,
+      `        Seals (${formatNumber(s.seals)}) and Seal upgrades.`,
       '',
       'Rewards:',
       `  Cores      ${arrow(p.cores[0], p.cores[1])}  (each: Vault +${Math.round(s.settings.coreBonus * 100)}%, miners +${Math.round(s.settings.coreMinerRate * 100)}%)`,
@@ -1151,6 +1251,7 @@ export class MainScene extends Phaser.Scene {
     this.updateProgress();
     this.updateCharmLine();
     this.nuggetUi.update(this.time.now, this.prefs.reduceMotion);
+    this.ordersUi.update(this.time.now, this.prefs.reduceMotion);
     this.guide.update(this.time.now, (step) => this.guideTarget(step), this.shopTab, picking || smelting || s.pendingOffline !== null,
       this.prefs.reduceMotion);
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');

@@ -161,6 +161,30 @@
     "padSlot": 22,
     "padSlotMin": 16
   },
+  "orders": {
+    "enabled": true,
+    "slots": 3,
+    "unlockCoins": 100,
+    "payout": 3,
+    "rerollCost": 0.05,
+    "minSeconds": 60,
+    "maxSeconds": 120,
+    "share": 0.5,
+    "twoTierChance": 0.5,
+    "rateSeconds": 30,
+    "minArrivals": 3,
+    "staleSeconds": 60,
+    "deadShare": 0.5
+  },
+  "seals": {
+    "perOrder": 1,
+    "padMax": { "bonus": 1, "max": 4 },
+    "padHold": { "bonus": 5, "max": 10 },
+    "orderSlot": { "bonus": 1, "max": 2 },
+    "minerRate": { "bonus": 0.1, "max": -1 },
+    "cost": { "base": 1, "growth": 1.5 },
+    "foremanCost": 3
+  },
   "debug": {
     "gameSpeeds": [1, 10, 100],
     "addCoins": 1000,
