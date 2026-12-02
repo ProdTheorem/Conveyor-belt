@@ -3,12 +3,13 @@ import { defaultSettings } from '../src/sim/settings';
 import { createState, tick, placePad, beltSpeed, minerRate, padHoldTicks, minersBlocked, SimState } from '../src/sim/sim';
 import { buy, quote, costAt, level, maxLevel, isMaxed, UPGRADES, UpgradeId } from '../src/sim/shop';
 
-const GROWTH: { id: UpgradeId; key: 'miner' | 'minerSpeed' | 'beltSpeed' | 'pad' | 'padHold' }[] = [
+const GROWTH: { id: UpgradeId; key: 'miner' | 'minerSpeed' | 'beltSpeed' | 'pad' | 'padHold' | 'compactor' }[] = [
   { id: 'miners', key: 'miner' },
   { id: 'minerSpeed', key: 'minerSpeed' },
   { id: 'beltSpeed', key: 'beltSpeed' },
   { id: 'pads', key: 'pad' },
   { id: 'padHold', key: 'padHold' },
+  { id: 'compactors', key: 'compactor' },
 ];
 
 /** Runs whole ticks for `seconds` of game time. */

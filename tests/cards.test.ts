@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
-import { CARD_IDS, CardId, createState, placePad, tick, addDebugCoins, SimState } from '../src/sim/sim';
+import { CARD_IDS, CardId, createState, placePad, placeCompactor, tick, addDebugCoins, SimState } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { applyCard, availableCards, cardMaxed, currentOffer, pickCard } from '../src/sim/cards';
 import { offlineReward, goOffline, collectOffline } from '../src/sim/offline';
-import { saveJson, loadGame, defaultPrefs, migrate } from '../src/sim/save';
+import { saveJson, loadGame, defaultPrefs, migrate, SAVE_VERSION } from '../src/sim/save';
 
 const HOUR = 3600;
 
@@ -66,7 +66,17 @@ const SCENARIOS: Record<CardId, { build: () => SimState; after?: (s: SimState) =
     build: () => { const s = padded(2, 9); buy(s, 'tierUnlock', 'max'); buy(s, 'padHold', 'max'); return s; },
     measure: (s) => coinsPerSec(s, 30, 2000),
   },
-  compactorNeed: { build: plain }, // Hidden until M7 (Oscar, Dec 2): tested once the Compactor exists
+  // 6 miners, 2 pads, a Compactor on iron at slot 10: 5 iron per gold instead of 6.
+  compactorNeed: {
+    build: () => {
+      const s = padded(2);
+      s.coins = 1e9;
+      buy(s, 'compactors');
+      placeCompactor(s, 0, 10);
+      s.coins = 0;
+      return s;
+    },
+  },
   // 2 placed pads vs 3: the free pad goes on the next slot up.
   freePad: { build: () => padded(2, 9), after: (s) => placePad(s, s.pads.length - 1, 20) },
 };
@@ -160,7 +170,7 @@ describe('M6 cards', () => {
     delete v1.popRngState;
     delete v1.milestonesReached;
     delete v1.cardOffer;
-    expect(migrate(structuredClone(v1)).version).toBe(2);
+    expect(migrate(structuredClone(v1)).version).toBe(SAVE_VERSION);
     const { state } = loadGame(defaultSettings(), JSON.stringify(v1), 1000);
     expect(state.pendingOverlays).toBe(2);
   });
@@ -178,8 +188,7 @@ describe('M6 cards', () => {
   describe('(T) each card raises coins/s in its scenario', () => {
     for (const id of CARD_IDS) {
       const sc = SCENARIOS[id];
-      const t = id === 'compactorNeed' ? it.skip : it;
-      t(id, () => {
+      it(id, () => {
         const measure = sc.measure ?? ((s: SimState) => coinsPerSec(s));
         const without = sc.build();
         const withCard = sc.build();

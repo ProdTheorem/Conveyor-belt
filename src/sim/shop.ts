@@ -2,10 +2,10 @@
 import type { SimState } from './sim';
 import {
   TIER_NAMES, addMiner, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
-  padHoldTicks,
+  padHoldTicks, compactorNeed,
 } from './sim';
 
-export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold';
+export type UpgradeId = 'miners' | 'minerSpeed' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold' | 'compactors';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
 export type BuyMode = 1 | 'bulk' | 'max';
 
@@ -17,6 +17,7 @@ export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
   { id: 'pads', tab: 'Machines', name: 'Pads' },
   { id: 'padHold', tab: 'Machines', name: 'Pad hold' },
+  { id: 'compactors', tab: 'Machines', name: 'Compactor' },
 ];
 
 /** Current level of an upgrade (0 = nothing bought). */
@@ -26,6 +27,7 @@ export function level(s: SimState, id: UpgradeId): number {
     case 'miners': return s.miners.length - st.minerCountStart;
     case 'pads': return s.pads.length - st.padsStart;
     case 'tierUnlock': return s.tierCap - st.tierCapStart;
+    case 'compactors': return s.compactors.length;
     default: return s.levels[id];
   }
 }
@@ -37,6 +39,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
     case 'miners': return st.minerCountMax - st.minerCountStart;
     case 'pads': return st.padsMax - st.padsStart;
     case 'tierUnlock': return st.cost.tierUnlock.length;
+    case 'compactors': return st.compactor.max;
     case 'padHold': return Math.max(0, Math.ceil((st.padHoldMax - st.padHoldTicks) / st.padHoldStep));
     case 'beltSpeed': {
       // First level whose speed reaches the cap, less the levels that belt cards gave.
@@ -54,7 +57,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   }
 }
 
-const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold' } as const;
+const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold', compactors: 'compactor' } as const;
 
 /** Price of going from level n to n+1. Growth upgrades cost base × growth^n; tier unlocks use their price list. */
 export function costAt(s: SimState, id: UpgradeId, n: number): number {
@@ -99,6 +102,7 @@ function applyLevel(s: SimState, id: UpgradeId): void {
     case 'miners': addMiner(s); break;
     case 'pads': s.pads.push({ slot: null, timer: 0 }); break;
     case 'tierUnlock': s.tierCap++; break;
+    case 'compactors': s.compactors.push({ slot: null, tier: 0, count: 0 }); break;
     default: s.levels[id]++;
   }
 }
@@ -126,6 +130,10 @@ export function describe(s: SimState, id: UpgradeId): string {
       return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
     case 'pads': return `${s.pads.length}/${st.padsMax} pads`;
+    case 'compactors': {
+      const n = compactorNeed(s);
+      return `${s.compactors.length}/${st.compactor.max}: ${n} of a tier → 1 item ${st.compactor.tierJump} tiers up`;
+    }
     case 'tierUnlock':
       return maxed ? `Up to ${TIER_NAMES[s.tierCap]}` : `Up to ${TIER_NAMES[s.tierCap]} → ${TIER_NAMES[s.tierCap + 1]}`;
     case 'minerSpeed': {

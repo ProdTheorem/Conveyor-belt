@@ -4,7 +4,7 @@ import type { OfflineReward, SimState, Tier } from './sim';
 import { createState, checkMilestones } from './sim';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -23,7 +23,10 @@ export interface SaveData {
   levels: { minerSpeed: number; beltSpeed: number; padHold: number };
   tierCap: Tier;
   slots: (Tier | null)[];
-  machines: { type: 'pad'; slot: number | null; timer: number }[];
+  machines: (
+    | { type: 'pad'; slot: number | null; timer: number }
+    | { type: 'compactor'; slot: number | null; tier: Tier; count: number }
+  )[];
   miners: { slot: number; progress: number }[];
   cardsPicked: string[];
   rngState: number;
@@ -70,7 +73,10 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     levels: { ...s.levels },
     tierCap: s.tierCap,
     slots: [...s.slots],
-    machines: s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer })),
+    machines: [
+      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer })),
+      ...s.compactors.map((c) => ({ type: 'compactor' as const, slot: c.slot, tier: c.tier, count: c.count })),
+    ],
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
     rngState: s.rngState,
@@ -111,6 +117,8 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
   // v2 (M6 cards): milestone count, the offer on screen, and the pop-skip RNG. Milestones a v1 save already
   // passed are queued as cards on load (fromSave runs checkMilestones).
   1: (d) => ({ ...d, popRngState: (d.rngState ^ 0x9e3779b9) >>> 0, milestonesReached: 0, cardOffer: null }),
+  // v3 (M7 Compactor): machines may now hold Compactors. A v2 save has none, so nothing changes.
+  2: (d) => d,
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -137,7 +145,12 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.tierCap = d.tierCap;
   s.slots = [...d.slots];
   s.moved = new Array(s.slots.length).fill(false);
-  s.pads = d.machines.filter((m) => m.type === 'pad').map((m) => ({ slot: m.slot, timer: m.timer }));
+  s.pads = [];
+  s.compactors = [];
+  for (const m of d.machines) {
+    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer });
+    else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
+  }
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
   s.popRngState = d.popRngState;
