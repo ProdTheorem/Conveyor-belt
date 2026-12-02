@@ -26,6 +26,19 @@ export interface Pad {
   timer: number;
 }
 
+/**
+ * Compactor (CLAUDE.md §3): items of its tier are absorbed on entering its slot and don't take it up.
+ * Every `need` absorbed, it emits one item tierJump tiers higher into its slot once the slot is empty.
+ */
+export interface Compactor {
+  /** Belt slot, or null while it sits in the tray. */
+  slot: number | null;
+  /** Tier it absorbs (iron, copper or gold). */
+  tier: Tier;
+  /** Items absorbed and not yet paid out. */
+  count: number;
+}
+
 /** A merge that happened this tick, for drawing and sound only. */
 export interface PopEvent {
   slot: number;
@@ -57,6 +70,8 @@ export interface SimState {
   miners: Miner[];
   /** Every pad owned: placed ones have a slot, tray ones have slot null. */
   pads: Pad[];
+  /** Every Compactor owned: placed ones have a slot, tray ones have slot null. */
+  compactors: Compactor[];
   /** Highest tier that merges can make (1 = copper). */
   tierCap: Tier;
   /** Merges since the game last drained them (capped at maxPopEvents). */
@@ -114,6 +129,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     moved: new Array(n).fill(false),
     miners: [],
     pads: [],
+    compactors: [],
     tierCap: settings.tierCapStart,
     popEvents: [],
     coins: 0,
@@ -270,9 +286,53 @@ function padHolds(s: SimState, pad: Pad, slot: number): boolean {
   return behind === null || behind === t;
 }
 
+/** The Compactor placed on a slot, if any. */
+export function compactorAt(s: SimState, slot: number): Compactor | undefined {
+  for (const c of s.compactors) if (c.slot === slot) return c;
+  return undefined;
+}
+
+/** Items a Compactor needs per emit: settings.compactor.need, less the "Compactor needs 5" card. */
+export function compactorNeed(s: SimState): number {
+  const c = s.settings.cards.compactorNeed;
+  return Math.max(1, s.settings.compactor.need - c.bonus * cardLevel(s, 'compactorNeed'));
+}
+
+/** Tier a Compactor of `tier` emits: tierJump higher, never past the top tier. */
+export function compactorOutput(s: SimState, tier: Tier): Tier {
+  return Math.min(tier + s.settings.compactor.tierJump, s.settings.tierValues.length - 1);
+}
+
+/** Tiers a Compactor can be set to: iron up to maxInputTier, and only where its output tier is unlocked. */
+export function compactorTiers(s: SimState): Tier[] {
+  const out: Tier[] = [];
+  for (let t = 0; t <= s.settings.compactor.maxInputTier; t++) if (compactorOutput(s, t) <= s.tierCap) out.push(t);
+  return out;
+}
+
+/** An item just landed in `slot`: a Compactor of its tier absorbs it, a pad restarts its timer. */
 function itemEntered(s: SimState, slot: number): void {
+  const comp = compactorAt(s, slot);
+  // A Compactor whose output tier isn't unlocked yet stays idle.
+  if (comp && s.slots[slot] === comp.tier && compactorOutput(s, comp.tier) <= s.tierCap) {
+    s.slots[slot] = null;
+    s.moved[slot] = false;
+    comp.count++;
+    return;
+  }
   const pad = padAt(s, slot);
   if (pad) pad.timer = padHoldTicks(s);
+}
+
+/** Each placed Compactor with a full count emits into its slot if the slot is empty. */
+function emitCompactors(s: SimState): void {
+  const need = compactorNeed(s);
+  for (const c of s.compactors) {
+    if (c.slot === null || c.count < need || s.slots[c.slot] !== null) continue;
+    c.count -= need;
+    s.slots[c.slot] = compactorOutput(s, c.tier);
+    if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: c.slot, tier: s.slots[c.slot]! });
+  }
 }
 
 /**
@@ -337,7 +397,8 @@ export function tick(s: SimState): void {
     itemEntered(s, i + 1);
   }
 
-  // 2. Drop: progress grows by minerRate / beltSpeed per tick, capped at 1.
+  // 2. Drop: Compactors emit first, then miners. Progress grows by minerRate / beltSpeed per tick, capped at 1.
+  emitCompactors(s);
   const speed = beltSpeed(s);
   const inc = minerRate(s) / speed;
   for (const m of s.miners) {
@@ -429,12 +490,17 @@ export function diamondsPerSecond(s: SimState): number {
   return average(s.diamondHistory);
 }
 
-/** Valid pad slots: 0 to slotCount-2, one machine per slot (a pad may stay on its own slot). */
+/** Machine slots: 0 to slotCount-2, one machine (pad or Compactor) per slot. `self` may stay on its own slot. */
+function slotFree(s: SimState, slot: number, self: Pad | Compactor): boolean {
+  if (!Number.isInteger(slot) || slot < 0 || slot > s.settings.slotCount - 2) return false;
+  const pad = padAt(s, slot);
+  const comp = compactorAt(s, slot);
+  return (!pad || pad === self) && (!comp || comp === self);
+}
+
 export function canPlacePad(s: SimState, index: number, slot: number): boolean {
   const pad = s.pads[index];
-  if (!pad || !Number.isInteger(slot) || slot < 0 || slot > s.settings.slotCount - 2) return false;
-  const other = padAt(s, slot);
-  return !other || other === pad;
+  return !!pad && slotFree(s, slot, pad);
 }
 
 /** Places (or moves) pad `index` onto `slot`. An item already there counts as entering it. */
@@ -452,6 +518,48 @@ export function removePad(s: SimState, index: number): void {
   if (!pad) return;
   pad.slot = null;
   pad.timer = 0;
+}
+
+export function canPlaceCompactor(s: SimState, index: number, slot: number): boolean {
+  const c = s.compactors[index];
+  return !!c && slotFree(s, slot, c);
+}
+
+/** Places (or moves) Compactor `index` onto `slot`. An item of its tier already there is absorbed. */
+export function placeCompactor(s: SimState, index: number, slot: number): boolean {
+  if (!canPlaceCompactor(s, index, slot)) return false;
+  const c = s.compactors[index];
+  c.slot = slot;
+  if (s.slots[slot] !== null) itemEntered(s, slot);
+  return true;
+}
+
+/** Sends Compactor `index` back to the tray (a full refund: it stays owned, with its count). */
+export function removeCompactor(s: SimState, index: number): void {
+  const c = s.compactors[index];
+  if (c) c.slot = null;
+}
+
+/**
+ * Sets Compactor `index` to absorb `tier`. Its count restarts, since the items it held were another tier.
+ * Refused for a tier whose output isn't unlocked.
+ */
+export function setCompactorTier(s: SimState, index: number, tier: Tier): boolean {
+  const c = s.compactors[index];
+  if (!c || !compactorTiers(s).includes(tier)) return false;
+  if (c.tier !== tier) c.count = 0;
+  c.tier = tier;
+  if (c.slot !== null && s.slots[c.slot] !== null) itemEntered(s, c.slot);
+  return true;
+}
+
+/** The next tier in compactorTiers after the current one (click to cycle). */
+export function cycleCompactorTier(s: SimState, index: number): boolean {
+  const c = s.compactors[index];
+  const tiers = compactorTiers(s);
+  if (!c || tiers.length === 0) return false;
+  const k = tiers.indexOf(c.tier);
+  return setCompactorTier(s, index, tiers[(k + 1) % tiers.length]);
 }
 
 /** Test panel: puts a tier-`tier` item in `slot`, replacing what was there. It counts as entering a pad. */

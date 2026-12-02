@@ -21,6 +21,13 @@
   "padsStart": 1,
   "padsMax": 8,
   "maxPopEvents": 64,
+  "goalDiamonds": 1000000,
+  "compactor": {
+    "need": 6,
+    "tierJump": 2,
+    "maxInputTier": 2,
+    "max": 2
+  },
   "offline": {
     "rate": 0.7,
     "minAwaySeconds": 60,
@@ -39,6 +46,7 @@
     "beltSpeed": { "base": 15, "growth": 1.3 },
     "pad": { "base": 25, "growth": 3 },
     "padHold": { "base": 40, "growth": 1.6 },
+    "compactor": { "base": 20000, "growth": 3 },
     "tierUnlock": [200, 4000, 50000]
   },
   "juice": {

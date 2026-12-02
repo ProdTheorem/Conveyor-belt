@@ -2,12 +2,13 @@ import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
-  fillEmpty,
+  fillEmpty, TIER_NAMES, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
+  compactorOutput,
 } from '../sim/sim';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
-import { formatNumber } from '../sim/format';
+import { formatNumber, goalText } from '../sim/format';
 import { LAYOUT, slotTop, TIER_COLORS } from './layout';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
@@ -16,6 +17,9 @@ import { readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 
 const PAD_COLOR = 0xb48cff;
+const COMP_COLOR = 0xff7aa8;
+/** Tray y where the Compactor section starts (below 8 pads). */
+const COMP_TRAY_Y = 360;
 const FONT = { fontFamily: 'Menlo, monospace', color: '#e8ecf1' };
 const GLOW = 0x7fe3a8;
 const BTN = 0x2a3140;
@@ -41,6 +45,11 @@ export class MainScene extends Phaser.Scene {
   /** One rectangle per owned pad, same index as sim.pads. */
   private padObjs: Phaser.GameObjects.Rectangle[] = [];
   private dragging: { index: number; origin: number | null } | null = null;
+  /** One box + label per owned Compactor, same index as sim.compactors. */
+  private compObjs: { box: Phaser.GameObjects.Rectangle; label: Phaser.GameObjects.Text; dragged: boolean }[] = [];
+  private compDragging: { index: number; origin: number | null } | null = null;
+  private goalTextObj!: Phaser.GameObjects.Text;
+  private compTitle!: Phaser.GameObjects.Text;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
   /** Real-time ms when each slot last received a merge (squash-and-pop). */
   private popStart: number[] = [];
@@ -105,11 +114,15 @@ export class MainScene extends Phaser.Scene {
     const t = LAYOUT.tray;
     this.add.text(t.x + t.w / 2, 72, 'PADS', { ...FONT, fontSize: '13px', color: '#9aa3ad' }).setOrigin(0.5, 0);
     this.trayText = this.add.text(t.x + t.w / 2, 90, '', { ...FONT, fontSize: '11px', color: '#9aa3ad' }).setOrigin(0.5, 0);
+    this.compTitle = this.add.text(t.x + t.w / 2, COMP_TRAY_Y, 'COMPACTOR', { ...FONT, fontSize: '12px', color: '#9aa3ad' })
+      .setOrigin(0.5, 0).setVisible(false);
 
     // Top bar
     this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.topBarH, 0x161a22).setOrigin(0);
     this.coinsText = this.add.text(LAYOUT.width / 2, 10, '', { ...FONT, fontSize: '22px' }).setOrigin(0.5, 0);
     this.rateText = this.add.text(LAYOUT.width / 2, 36, '', { ...FONT, fontSize: '13px', color: '#9aa3ad' }).setOrigin(0.5, 0);
+    // Goal counter (left of the coins, clear of the test panel)
+    this.goalTextObj = this.add.text(300, 20, '', { ...FONT, fontSize: '15px', color: '#7fd8f7' });
 
     // Vault label
     const v = LAYOUT.vault;
@@ -196,9 +209,9 @@ export class MainScene extends Phaser.Scene {
       this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
     }
 
-    this.blockedText = this.add.text(x0, 330, '', { ...FONT, fontSize: '13px' });
-    this.add.text(x0, 360, 'Drag pads from the tray onto the belt.\nRight-click a pad to put it back.', {
-      ...FONT, fontSize: '12px', color: '#9aa3ad',
+    this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
+    this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt. Right-click one to put it back. Click a Compactor to change its tier.', {
+      ...FONT, fontSize: '12px', color: '#9aa3ad', wordWrap: { width: w },
     });
   }
 
@@ -401,6 +414,9 @@ export class MainScene extends Phaser.Scene {
     for (const r of this.padObjs) r.destroy();
     this.padObjs = [];
     this.dragging = null;
+    for (const o of this.compObjs) { o.box.destroy(); o.label.destroy(); }
+    this.compObjs = [];
+    this.compDragging = null;
     this.sim = next;
     this.popStart = new Array(next.slots.length).fill(-Infinity);
     this.updateSparkConfig();
@@ -476,6 +492,77 @@ export class MainScene extends Phaser.Scene {
     this.trayText.setText(`${k} in tray`);
   }
 
+  private makeCompObj(index: number) {
+    const box = this.add.rectangle(0, 0, LAYOUT.pad.w + 20, LAYOUT.pad.h, COMP_COLOR, 0.2)
+      .setStrokeStyle(2, COMP_COLOR).setDepth(2)
+      .setInteractive({ useHandCursor: true, draggable: true });
+    const label = this.add.text(0, 0, '', { ...FONT, fontSize: '11px' }).setOrigin(0.5).setDepth(2);
+    const obj = { box, label, dragged: false };
+    box.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      obj.dragged = false;
+      if (p.rightButtonDown() && this.sim.compactors[index].slot !== null) {
+        removeCompactor(this.sim, index);
+        void this.save();
+      }
+    });
+    // A click (no drag) cycles the tier it absorbs.
+    box.on('pointerup', (p: Phaser.Input.Pointer) => {
+      if (p.button !== 0 || obj.dragged) return;
+      if (cycleCompactorTier(this.sim, index)) void this.save();
+    });
+    box.on('dragstart', (p: Phaser.Input.Pointer) => {
+      if (p.rightButtonDown()) return;
+      obj.dragged = true;
+      const origin = this.sim.compactors[index].slot;
+      removeCompactor(this.sim, index);
+      this.compDragging = { index, origin };
+      box.setDepth(5);
+      label.setDepth(5);
+    });
+    box.on('drag', (_p: Phaser.Input.Pointer, x: number, y: number) => {
+      if (this.compDragging?.index === index) box.setPosition(x, y);
+    });
+    box.on('dragend', (p: Phaser.Input.Pointer) => {
+      if (this.compDragging?.index !== index) return;
+      const { origin } = this.compDragging;
+      this.compDragging = null;
+      box.setDepth(2);
+      label.setDepth(2);
+      const slot = this.slotUnder(p.x, p.y);
+      const t = LAYOUT.tray;
+      if (slot !== null && canPlaceCompactor(this.sim, index, slot)) placeCompactor(this.sim, index, slot);
+      else if (p.x >= t.x && p.x <= t.x + t.w) return;
+      else if (origin !== null) placeCompactor(this.sim, index, origin);
+      void this.save();
+    });
+    return obj;
+  }
+
+  private syncCompactors(): void {
+    const s = this.sim;
+    while (this.compObjs.length < s.compactors.length) this.compObjs.push(this.makeCompObj(this.compObjs.length));
+    while (this.compObjs.length > s.compactors.length) {
+      const o = this.compObjs.pop()!;
+      o.box.destroy();
+      o.label.destroy();
+    }
+    this.compTitle.setVisible(s.compactors.length > 0);
+    const t = LAYOUT.tray;
+    const need = compactorNeed(s);
+    let k = 0;
+    s.compactors.forEach((c, i) => {
+      const o = this.compObjs[i];
+      if (this.compDragging?.index !== i) {
+        if (c.slot !== null) o.box.setPosition(LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(c.slot) + LAYOUT.slotH / 2);
+        else o.box.setPosition(t.x + t.w / 2, COMP_TRAY_Y + 34 + k++ * (LAYOUT.pad.h + 8));
+      }
+      const idle = compactorOutput(s, c.tier) > s.tierCap;
+      o.box.setAlpha(idle ? 0.5 : 1);
+      o.label.setPosition(o.box.x, o.box.y);
+      o.label.setText(`${TIER_NAMES[c.tier]} ${c.count}/${need}`);
+    });
+  }
+
   /** Sound, pitch chain, sparks and squash for the merges since last frame. */
   private playPops(): void {
     const s = this.sim;
@@ -526,10 +613,12 @@ export class MainScene extends Phaser.Scene {
     if (this.stressFill) fillEmpty(s);
     this.playPops();
     this.syncPads();
+    this.syncCompactors();
     this.draw();
 
     this.coinsText.setText(`${formatNumber(s.coins)} coins`);
     this.rateText.setText(`${formatNumber(coinsPerSecond(s) * s.gameSpeed)} coins/s`);
+    this.goalTextObj.setText(goalText(s.diamondsSold, s.settings.goalDiamonds));
 
     this.updateShop();
     this.updateWelcome();
@@ -603,7 +692,7 @@ export class MainScene extends Phaser.Scene {
     // Tray background
     const tr = LAYOUT.tray;
     g.fillStyle(0x161a22);
-    g.fillRect(tr.x, slotTop(0), tr.w, 200);
+    g.fillRect(tr.x, slotTop(0), tr.w, (s.compactors.length > 0 ? COMP_TRAY_Y + 100 : 340) - slotTop(0));
 
     // Items, sliding from the slot above when they moved last tick; squash-and-pop after a merge.
     const ig = this.itemGfx;

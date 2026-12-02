@@ -1,6 +1,6 @@
 // Cards (CLAUDE.md §3): milestone overlays, seeded pick-1-of-3 offers. Pure simulation: never import Phaser here.
 import type { CardId, SimState } from './sim';
-import { CARD_IDS, addMiner, beltSpeed, cardLevel, milestoneAt, rng } from './sim';
+import { CARD_IDS, addMiner, beltSpeed, cardLevel, compactorNeed, milestoneAt, rng } from './sim';
 import { offlineCapHours, factoryLevel } from './offline';
 
 export { factoryLevel };
@@ -14,7 +14,7 @@ export const CARD_TEXT: Record<CardId, { name: string; text: (s: SimState) => st
   ironValue: { name: 'Iron Rush', text: (s) => `Iron value ×${s.settings.cards.ironValue.bonus}` },
   offlineCap: { name: 'Night Shift', text: (s) => `Offline cap +${s.settings.cards.offlineCap.bonus} h` },
   popSkip: { name: 'Lucky Pop', text: (s) => `${pct(s.settings.cards.popSkip.bonus)} chance a pop skips a tier` },
-  compactorNeed: { name: 'Tight Press', text: (s) => `Compactor needs ${6 - s.settings.cards.compactorNeed.bonus}` },
+  compactorNeed: { name: 'Tight Press', text: (s) => `Compactor needs ${compactorNeed(s) - s.settings.cards.compactorNeed.bonus}` },
   freePad: { name: 'Spare Pad', text: () => '+1 free pad' },
 };
 
@@ -31,8 +31,8 @@ export function cardMaxed(s: SimState, id: CardId): boolean {
     case 'freeMiner': return s.miners.length >= st.minerCountMax;
     case 'freePad': return s.pads.length >= st.padsMax;
     case 'offlineCap': return offlineCapHours(s) >= st.offline.capHoursMax;
-    // The Compactor arrives in M7: until then this card has nothing to act on.
-    case 'compactorNeed': return true;
+    // Nothing to act on until you own a Compactor.
+    case 'compactorNeed': return s.compactors.length === 0;
     default: return false;
   }
 }

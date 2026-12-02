@@ -19,3 +19,13 @@ export function formatNumber(x: number): string {
   const shown = Math.floor(mant * f + 1e-9) / f;
   return shown.toFixed(decimals) + SUFFIXES[group];
 }
+
+/** Whole number with thousands separators: 1000000 → "1,000,000". */
+export function withCommas(x: number): string {
+  return Math.floor(x).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** The goal counter (M7): "Diamonds 1,234 / 1,000,000". */
+export function goalText(diamondsSold: number, goal: number): string {
+  return `Diamonds ${withCommas(diamondsSold)} / ${withCommas(goal)}`;
+}
