@@ -88,12 +88,12 @@ export class Juice {
     this.rings.push({ x: BELT_CX, y: slotCy(slot), start: now, radius: r.radius + r.step * step, color: TIER_COLORS[tier] });
   }
 
-  /** Sales since last frame: a coin fountain from the Vault, a firework for a Starstone. */
+  /** Sales since last frame: a coin fountain from the Drill's intake (D1: it sells what it doesn't eat), a firework for a Starstone. */
   sales(tiers: Tier[], now: number): void {
     const f = this.settings.juice.fountain;
     const top = this.settings.tierValues.length - 1;
-    const vx = LAYOUT.vault.x + LAYOUT.vault.w / 2;
-    const vy = LAYOUT.vault.y + 6;
+    const vx = BELT_CX;
+    const vy = LAYOUT.drill.y + 4;
     let budget = f.maxPerFrame;
     for (const t of tiers) {
       const n = Math.min(budget, f.coins[Math.min(t, f.coins.length - 1)]);

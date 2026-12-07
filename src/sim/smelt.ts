@@ -19,6 +19,7 @@ export function smeltThreshold(s: SimState): number {
 }
 
 export function canSmelt(s: SimState): boolean {
+  if (!s.settings.legacy.smeltDown) return false; // hidden in D1 (Breakthrough replaces it in D2)
   return s.diamondsSoldRun >= smeltThreshold(s);
 }
 

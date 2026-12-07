@@ -19,6 +19,49 @@
   "coreMinerRate": 0.1,
   "deepDrillRate": 0.05,
   "rateWindowSeconds": 10,
+  "legacy": {
+    "charms": false,
+    "seals": false,
+    "foreman": false,
+    "orders": false,
+    "nugget": false,
+    "compactor": false,
+    "veins": false,
+    "aboveDiamond": false,
+    "prismCharge": false,
+    "smeltDown": false,
+    "goalCounter": false,
+    "diamondMoment": false
+  },
+  "drill": {
+    "enabled": true,
+    "burnRate": 0.2,
+    "metresPerTier": [0.06, 0.24, 0.96, 3.84, 15.36, 61.44, 245.76],
+    "statsSeconds": 10,
+    "layers": [
+      { "name": "Topsoil", "hard": false, "color": "soil", "end": 100 },
+      { "name": "Granite", "hard": true, "color": "granite", "end": 400 },
+      { "name": "Crystal Seam", "hard": false, "color": "crystal", "end": 1200 }
+    ],
+    "parts": {
+      "spiral": { "name": "Spiral Bit", "slot": "bit", "minTier": 0, "soft": 1, "hard": 0.4, "burnRate": 0, "unlockLayer": 0, "costTier": 0, "cost": 0 },
+      "crusher": { "name": "Crusher Bit", "slot": "bit", "minTier": 1, "soft": 0.5, "hard": 1.5, "burnRate": 0, "unlockLayer": 1, "costTier": 1, "cost": 30 },
+      "ember": { "name": "Ember Thrusters", "slot": "thrusters", "minTier": 1, "soft": 1, "hard": 1, "burnRate": 0.4, "unlockLayer": 2, "costTier": 2, "cost": 15 }
+    },
+    "look": {
+      "bodyShare": 0.4,
+      "growPerPart": 40,
+      "bodyH": 28,
+      "dropMs": 1000,
+      "slowMoScale": 0.25,
+      "shakeMs": 250,
+      "shakeIntensity": 0.006,
+      "flashMs": 350,
+      "clankHz": 110,
+      "clankMs": 220,
+      "eatSparks": 6
+    }
+  },
   "smelter": {
     "start": 1,
     "max": 8,
@@ -40,7 +83,7 @@
     "depthMax": 3
   },
   "rocks": {
-    "count": 5,
+    "count": 0,
     "bottomFrom": 16,
     "bottomTo": 22,
     "minInBottom": 1
