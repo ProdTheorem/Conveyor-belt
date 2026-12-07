@@ -1,0 +1,90 @@
+# Phase 3 build spec: the Great Drill (D1 to D5)
+
+Read this file first. It sets the new direction (Oscar, Dec 7). CLAUDE.md and SPEC_PHASE2.md still describe the current game and its rules; where they differ from this file, this file wins. Build only the milestone you are asked for. Every new number goes in `settings.json` under `drill` (or the key named below).
+
+Full design reasoning: the Claude Doc "End game and core loop rethink" (four role agents and a critic, Dec 7). Agent notes are in the project files under `endgame-review/`.
+
+## The pitch
+You run a small mining factory inside a giant geode, and everything it makes feeds one machine: your Drill. Quarries drop ore onto belts, smelters with arms turn 3 gems into 1 better gem, and the belts carry them down into the Drill, which digs deeper with every gem. You bolt parts onto the Drill (a crusher bit, flame thrusters, a second intake). Each part makes it look cooler and dig faster, and each one changes what your factory should make. Every layer you break through opens something new for the factory. At the bottom of a geode you break through to the next one: the factory starts over, but the Drill keeps every part and grows. After about 3 weeks you reach the Motherlode at the centre: the ending.
+
+**One rule a player can say aloud: gems dig, delivered gems build Drill parts, coins build the factory.**
+
+## Design rules (keep these in every milestone)
+1. The Drill never digs on its own. Depth comes only from gems it eats. "Faster" = more metres per gem or more gems eaten per second.
+2. Every part changes how the Drill looks AND what it eats, how much, or from where. No part has plain "+X%" levels. At most 3 tiers per part, each a new look and a new behaviour.
+3. Parts are paid with gems delivered to the Drill, never with coins. Coins only buy factory things.
+4. Unlocked parts stay unlocked. Swapping parts is free and instant.
+5. A gem the Drill eats does not sell. Coins/s must stay at least 40% of a no-Drill baseline (checked by hand in D1, see Testing).
+6. The Drill lives in a fixed bay at the foot of the belt and never grows past it. The factory keeps the rest of the screen.
+7. Nothing ever requires waiting (unchanged). Offline digging is a bonus and stops at the next layer floor, so the player is there when a layer breaks.
+8. Placeholder shapes only. The Drill is drawn from simple rectangles and triangles that visibly change per part.
+
+## Testing policy (replaces the old "every checkbox is a (T) test" habit)
+- The old 153 tests and the balance bot cover systems this phase hides or cuts. In D1, move every old test file to `tests/legacy/` and exclude that folder from `npm test` (vitest `exclude`). Do not update them. Do not run or extend `src/sim/bot.ts`.
+- Write a small core suite instead: about 10 to 15 tests in total, only for rules that break silently and are hard to see by playing (each milestone lists its (T) checks; keep each to 1–3 tests).
+- Keep the existing format and smelter tests if they still pass unchanged; copy them into the core suite rather than rewriting them.
+- Balance is checked by hand with the F1 test panel (game speed, +coins, time skip). Report the numbers you measured.
+- A simpler pacing bot comes back only when Oscar says the design is settled.
+- `tsc` and `npm run build` must stay clean.
+
+## D1: The Drill (single belt) — the fun test
+Goal: find out whether feeding and upgrading a Drill is fun, on today's single belt, before building lanes or prestige.
+
+**Hide, don't delete** (a `legacy` block in `settings.json`, all false): Crystal Charms, Seals and the Seals tab, Foreman, Orders, Geode Nugget, Compactor, rocks and vein choice (`rocks.count` 0), Prism and Starstone tiers and Prism Charge, Smelt Down, the "Diamonds X / 1,000,000" counter, Diamond Moment thresholds tied to 1M. Their code stays for now. Keep: belt, miners, smelters with arms, belt pops, shop, tier unlocks, cards, offline pile, save, juice, F1 test panel, onboarding guide (update its text for the Drill if a step mentions a hidden system; otherwise hide it).
+
+**The Drill**
+- Replaces the Vault. Bay x 440–840, y 650–716 (placeholder: a body rectangle, a bit triangle pointing down, mounts for parts). It starts at about 40% of the bay width and gains visible pieces as parts are added.
+- When an item leaves slot 23 it reaches the Drill. In order:
+  1. **Part hopper:** if a part is being built and the item's tier is the one it needs, it goes into the hopper.
+  2. **Eat:** else if the current bit eats that tier and the burn timer is ready, the Drill eats it: depth += `drill.metresPerTier[tier]` × the bit's multiplier for the current layer's hardness. The burn timer resets to 1 / burn rate seconds of game time.
+  3. **Sell:** otherwise it sells for coins exactly as the Vault did.
+- Burn rate (gems per second the Drill can eat) starts at `drill.burnRate` (0.5). Everything over it sells. Show two small stats under the Drill: **Drill starved X%** (burn timer ready but nothing edible arrived, last 10 s) and **Drill maxed X%** (edible gems that sold because the timer wasn't ready).
+
+**Layers** (`drill.layers`, 3 in D1). Each has a name, hardness (soft or hard), a colour and the depth where it ends. Start: Topsoil, soft, to 100 m; Granite, hard, to 400 m; Crystal Seam, soft, to 1,200 m. Breaking a layer: a short shake, a flash in the next layer's colour, and that layer's reward (below). At the floor of layer 3 the Drill stops eating (everything sells) and shows "Geode floor reached. Breakthrough comes next (D2)."
+
+**Parts** (2 slots in D1: Bit and Thrusters)
+
+| Part | Slot | Look | Effect | Unlocked by | Costs |
+|---|---|---|---|---|---|
+| Spiral Bit | Bit | long thin cone | eats any tier; ×1 soft, ×0.4 hard | start | free |
+| Crusher Bit | Bit | wide toothed drum | eats copper and up only; ×0.5 soft, ×1.5 hard | breaking Topsoil | 30 copper |
+| (none) | Thrusters | — | burn rate 0.5/s | start | — |
+| Ember Thrusters | Thrusters | two orange flame jets | burn rate 1.0/s; eats copper and up only (iron sells) | breaking Granite | 15 gold |
+
+All numbers in `settings.json`. Note the trade-offs: Crusher and Ember both refuse iron, so the player must smelt iron up to feed them, which is the "the Drill decides what the factory makes" loop.
+
+**Building a part:** click an unlocked part on the Drill panel, then "Build". A ghost outline of the part appears on the Drill and fills in as the needed gems arrive (e.g. "Crusher Bit 12 / 30 copper"). Only one part builds at a time; cancelling keeps the progress. When it completes: about 1 s of slow motion (visual only), the part drops onto the Drill, a clank sound (lower than the pop) and a screen shake, then it is equipped. Swapping between built parts is a click, free and instant.
+
+**Top bar:** replace the diamond counter with `Depth 1,234 m · Granite` and a thin bar for the current layer.
+
+**Offline:** depth earned while away = 0.70 × the last 60 s average metres/s × min(time away, cap), stopping at the current layer's floor. Coins as today. The welcome-back pile shows "Your Drill dug X m deeper" and the current layer's progress.
+
+**Save:** bump `SAVE_VERSION`, add depth, layer, built parts, equipped parts, the part being built and its hopper count, burn timer. Migrate older saves step by step: they start the Drill at 0 m with the Spiral Bit.
+
+**Checks**
+- [ ] (T) The Drill eats only tiers its bit and thrusters allow; everything else sells.
+- [ ] (T) With no items reaching the Drill for 10 game minutes, depth does not change.
+- [ ] (T) Over 60 s with a full belt, the Drill eats at most burnRate × 60 + 1 gems; the rest sell.
+- [ ] (T) Crusher in a hard layer gives ×1.5 / ×0.4 = 3.75× the metres per gem of Spiral.
+- [ ] (T) Building the Crusher takes exactly 30 copper from the hopper, then it can be equipped.
+- [ ] (T) Offline digging never passes the current layer's floor.
+- [ ] (T) Save → load → save gives identical JSON, apart from `savedAt`.
+- [ ] (T) All old tests are in `tests/legacy/` and excluded; `npm test` runs only the core suite and passes.
+- [ ] By hand (test panel): first part built within 15 to 20 minutes of a new game at 1x; report the time.
+- [ ] By hand: coins/s with Spiral + Ember equipped is at least 40% of coins/s with the Drill switched off (a test-panel toggle); report both.
+- [ ] Browser check: no console errors; hidden systems don't appear anywhere on screen.
+- [ ] Oscar plays it and says whether choosing parts feels fun. (He judges; you only report the other checks.)
+
+## Later milestones (outline only; detailed spec written after D1 is played)
+- **D2: Breakthrough.** At the geode floor the player chooses when to break into the next geode. Factory, coins and cards reset; a one-click blueprint rebuilds the old layout at normal prices. The Drill keeps every part and gains a bigger Frame and one new slot. Each geode has its own layer hardness mix and one new ore or recipe twist. First Breakthrough around day 5. Smelt Down code is removed here.
+- **D3: Lanes.** 2 to 6 parallel lanes, each with its own quarry; machines sit in the gaps between lanes; a two-input Assembler for 4 or 5 crafted parts (inputs at most one tier apart) that the Drill's later parts need. Twin Intake part. Hidden legacy systems are deleted here.
+- **D4: Welcome-back plan.** "You can now build X" with a button that goes there, the worst bottleneck highlighted, a days-played count that only goes up. Cards reworked to about 6 that grant things (a part, a recipe, a lane), not percentages.
+- **D5: The Motherlode.** About 3 geodes plus the finale over about 3 weeks, the ending, endless geodes after it, "deepest ever", Drill naming and free cosmetics, a Drill card image. A simple pacing bot returns here to check the length.
+
+## Open questions (defaults assumed until Oscar says otherwise)
+1. The Drill digs only from delivered gems, never on its own. (Assumed: yes.)
+2. Drill parts are paid with delivered gems; coins only buy factory things. (Assumed: yes.)
+3. "Different options" = 2–3 parts per slot, free swaps, up to 3 tiers each with a new look. (Assumed.)
+4. "Improving each stage" = both the Drill and the factory, linked: each layer opens one factory piece and one Drill part. (Assumed.)
+5. Prestige = Breakthrough at the geode floor, player picks when, the Drill is kept. (Assumed.)
+6. Ending = the Motherlode after about 3 weeks; "1,000,000 m" can be a post-game brag line. (Assumed.)

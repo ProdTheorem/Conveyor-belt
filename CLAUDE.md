@@ -1,8 +1,10 @@
 # Motherlode Express (working title)
 
-A simple, original idle factory game: one vertical conveyor belt, miners drop ore, 3 identical items pop into the next tier (iron, copper, gold, emerald, diamond), the Vault sells for coins, the goal is 1,000,000 diamonds. Built by Oscar with Claude Code. Placeholder art only; game mechanics come first. Mood reference: Nodebuster (inspiration only, never copy).
+A simple, original idle factory game inside a giant geode: belts carry ore, smelters with arms turn 3 gems into 1 of the next tier (iron, copper, gold, emerald, diamond), and everything feeds the Great Drill, which digs deeper with every gem and is upgraded with visible parts. The goal is to drill to the Motherlode at the geode's centre (the old 1,000,000 diamonds goal is retired). Built by Oscar with Claude Code. Placeholder art only; game mechanics come first. Mood reference: Nodebuster (inspiration only, never copy).
 
 This file is the build spec. Read it fully before every task. Build only the milestone you are asked for.
+
+**New direction (Dec 7): read `SPEC_DRILL.md` first.** It holds the pitch, the design rules, the testing policy and milestones D1 to D5. Where it differs from this file or SPEC_PHASE2.md, SPEC_DRILL.md wins. Sections 1 to 6 below describe the game as built through M17 and stay the reference for systems that are kept.
 
 
 Stack: TypeScript + Phaser 3 + Electron, 1280x720. `npm run dev` runs the game; `npm test` runs vitest. Placeholder shapes, one pop sound.
@@ -139,7 +141,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 1. Build only the current milestone.
 2. Every number goes in `settings.json`, starting in M1.
 3. The sim never imports Phaser.
-4. Done = every checkbox passes. Report each result.
+4. Done = every checkbox of the current milestone passes. Report each result. From D1 on, follow the testing policy in SPEC_DRILL.md: a small core suite of rule tests (about 10 to 15), no balance bot, old tests parked in `tests/legacy/`. Don't add a (T) test for something the milestone doesn't mark (T).
 5. If a criterion can't be met or a rule is unclear, stop and ask Oscar.
 
 ## Confirmed decisions (Dec 2)
@@ -152,8 +154,9 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - M15 (Dec 2): Crystal Charms are all owned from the start; their 3 slots open at the 1K, 100K and 9M card milestones and stay open through Smelt Down, with the charms; swaps only while a card overlay is open. Lucky Pop and Tight Press left the cards for charms (8 cards remain). The Geode Nugget floats over the Vault (never blocks slot 23); click = 60 s of ×2 miner rate, ignored = sells for 10 × the Depth ore value. A new save starts with the free pad on slot 22 (or the lowest free slot to 16).
 - M16 (Dec 3): orders fill from Vault arrivals (taking turns between orders), size from measured arrival rates and open at 100 coins; diamonds into orders count toward 1M. Seal upgrades cost ceil(1.5^level) Seals (pad max ×4, pad hold ×10, order slot ×2, miner rate no max; Foreman 3). Seals and Seal upgrades survive Smelt Down; orders start fresh. Foreman auto-reroll (off by default) rerolls an order idle 60 s whose tier stopped arriving.
 - M17 (Dec 7): pads are gone. Arms grab items off the belt into smelters (3 of a tier make 1 of the next), so items never stop on the belt. See SPEC_PHASE2.md M17.
+- Great Drill (Dec 7): the end goal is the Great Drill, not 1M diamonds. The Drill digs only from delivered gems, its parts are paid with delivered gems, coins only buy factory things, parts swap freely, and prestige becomes the Breakthrough (factory resets, Drill kept). Charms, Seals, Orders, Nugget, Compactor, rocks, Prism/Starstone and Smelt Down are hidden in D1 and removed later. See SPEC_DRILL.md.
 - Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8, tuned to 0.5 in M10) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow
-- Work on a branch per milestone (`m1-flow`, `m2-pops`, ...). Commit when the milestone's checkboxes pass, then push and open a pull request when Oscar asks.
+- Work on a branch per milestone (`m1-flow`, `m2-pops`, ..., `d1-drill`). Commit when the milestone's checkboxes pass, then push and open a pull request when Oscar asks.
 - Keep answers and reports short. Report each checkbox as pass or fail.
