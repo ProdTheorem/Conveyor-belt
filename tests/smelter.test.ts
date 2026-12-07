@@ -19,7 +19,7 @@ describe('smelters', () => {
     let firstCopper = -1;
     while (s.time < 30 && firstCopper < 0) {
       tick(s);
-      if (s.slots.includes(C)) firstCopper = s.time;
+      if (s.lanes[0].slots.includes(C)) firstCopper = s.time;
     }
     console.log(`first copper at ${firstCopper.toFixed(1)} s`);
     expect(firstCopper).toBeGreaterThan(0);

@@ -14,9 +14,8 @@ function average(h: number[]): number {
 
 /** Average coins per game second over the last offline.averageSeconds (60 s). */
 export const offlineCoinRate = (s: SimState) => average(s.offlineCoinHistory);
-export const offlineDiamondRate = (s: SimState) => average(s.offlineDiamondHistory);
 
-/** Factory Level = cards picked, in this run and every earlier one (kept through Smelt Down). */
+/** Factory Level = cards picked, in this run and every earlier one (kept through a Breakthrough). */
 export const factoryLevel = (s: SimState) => s.factoryLevelKept + s.cardsPicked.length;
 
 /** Offline cap in hours: capHours + capHoursPerLevel × Factory Level + the offline cap cards, at most capHoursMax. */
@@ -29,7 +28,7 @@ export function offlineCapHours(s: SimState): number {
 export const offlineCapSeconds = (s: SimState) => offlineCapHours(s) * HOUR;
 
 /**
- * What `awaySeconds` away pays: rate × 60 s average × min(away, cap), for coins and diamonds.
+ * What `awaySeconds` away pays: rate × 60 s average × min(away, cap), for coins (metres stop at the layer's floor).
  * Null when away under minAwaySeconds, or the clock went backwards.
  */
 export function offlineReward(s: SimState, awaySeconds: number): OfflineReward | null {
@@ -38,7 +37,6 @@ export function offlineReward(s: SimState, awaySeconds: number): OfflineReward |
   const paidSeconds = Math.min(awaySeconds, offlineCapSeconds(s));
   return {
     coins: o.rate * offlineCoinRate(s) * paidSeconds,
-    diamonds: Math.floor(o.rate * offlineDiamondRate(s) * paidSeconds),
     metres: offlineMetres(s, paidSeconds),
     awaySeconds,
     paidSeconds,
@@ -53,7 +51,6 @@ export function goOffline(s: SimState, awaySeconds: number): OfflineReward | nul
   s.pendingOffline = p
     ? {
         coins: p.coins + r.coins,
-        diamonds: p.diamonds + r.diamonds,
         // Still stops at the layer's floor: the pile holds at most what is left to dig.
         metres: Math.min(p.metres + r.metres, metresToFloor(s)),
         awaySeconds: p.awaySeconds + r.awaySeconds,
@@ -84,15 +81,13 @@ export function resumeAfterGap(s: SimState, gapSeconds: number): 'offline' | 'ti
 }
 
 /**
- * Collect: adds the pile's coins (they count toward milestones) and diamonds. The diamonds count toward the
- * next Smelt Down, but never toward the 1M goal: only real diamonds sold on the belt count there.
+ * Collect: adds the pile's coins (they count toward milestones) and the Drill's metres.
  */
 export function collectOffline(s: SimState): OfflineReward | null {
   const r = s.pendingOffline;
   if (!r) return null;
   s.coins += r.coins;
   s.lifetimeCoins += r.coins;
-  s.diamondsSoldRun += r.diamonds;
   addOfflineMetres(s, r.metres);
   s.pendingOffline = null;
   checkMilestones(s); // cards earned while away queue behind the welcome-back screen
@@ -100,7 +95,7 @@ export function collectOffline(s: SimState): OfflineReward | null {
 }
 
 /**
- * Return heap (M11): how many nuggets the welcome-back pile shows on the floor by the Vault.
+ * Return heap (M11): how many nuggets the welcome-back pile shows on the floor by the Drill.
  * Grows with hours away (nuggetsPerHour), at least minNuggets, at most maxNuggets.
  */
 export function heapNuggets(s: SimState, awaySeconds: number): number {

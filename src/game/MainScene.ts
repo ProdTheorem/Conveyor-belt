@@ -1,23 +1,19 @@
 import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
-  SimState, createState, advance, coinsPerSecond, placeSmelter, removeSmelter, canPlaceSmelter, minersBlocked,
-  fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
-  compactorOutput, masteryLevel, Tier, cycleSmelterTier, smelterOutput, VEIN_IDS, VeinId, CHARM_IDS, cycleCharm, canSwapCharms,
-  Smelter,
+  SimState, createState, advance, coinsPerSecond, minersBlocked, fillEmpty, TIER_NAMES, masteryLevel, Tier, Smelter,
+  TransferArm, Assembler, MachineKind, canPlace, place, removeMachine, machines, laneOffset, gapLanes, smelterOutput,
+  cycleSmelterTier, cycleArmFilter, cycleAssemblerRecipe, recipeInputs, craftedTier, isGem,
 } from '../sim/sim';
-import { CHARM_TEXT, charmSlotOpensAt } from '../sim/charms';
 import { GuideStep, startNewGame } from '../sim/guide';
 import { GuideUi, Rect } from './guideUi';
-import { NuggetUi } from './nuggetUi';
-import { VEIN_TEXT, pickVein, veinRocks } from '../sim/veins';
 import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
-import { formatNumber, goalText, withCommas } from '../sim/format';
-import { LAYOUT, slotTop } from './layout';
+import { formatNumber, withCommas } from '../sim/format';
+import { LAYOUT, laneCx, laneLeft, machineCx, slotCy, slotTop } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
-import { DIAMOND_FACETS, depthZoom, geodeRings, shapeAt } from './geode';
+import { DIAMOND_FACETS, geodeRings, shapeAt } from './geode';
 import { Juice } from './juice';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
@@ -25,18 +21,16 @@ import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSecon
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
 import { blueprintMissing, breakthrough, canBreakthrough, nextGeode, restoreBlueprint } from '../sim/breakthrough';
-import { SEAL_UPGRADES, SealUpgradeId, buySeal, canBuySeal, describeSeal, sealCost, sealLevel, sealMaxLevel, sealMaxed, setAutoReroll } from '../sim/seals';
-import { OrdersUi } from './ordersUi';
 import { DrillUi, layerColor, layerCss } from './drillUi';
-import { currentGeode, currentLayer, layerProgress, layerStart } from '../sim/drill';
+import { currentGeode, currentLayer, layerProgress, layerStart, sideIntakeOn } from '../sim/drill';
 
 const SMELTER_COLOR = COLOR.accent;
 /** Furnace glow while a batch smelts. */
 const FURNACE = TIER_COLORS[1];
-const COMP_COLOR = COLOR.dim;
-/** Tray rows: smelters from y 100, one every TRAY_STEP px; the Compactor section starts at COMP_TRAY_Y (below 12). */
-const TRAY_STEP = 26;
-const COMP_TRAY_Y = 440;
+/** Transfer arms and Assemblers (D3) get their own outline colours. */
+const KIND_COLOR: Record<MachineKind, number> = { smelter: SMELTER_COLOR, arm: COLOR.dim, assembler: TIER_COLORS[5] };
+const KIND_ORDER: MachineKind[] = ['smelter', 'arm', 'assembler'];
+const KIND_NAME: Record<MachineKind, string> = { smelter: 'smelter', arm: 'transfer arm', assembler: 'Assembler' };
 const FONT = { fontFamily: FONT_TEXT, color: CSS.text };
 /** Numbers use JetBrains Mono (M12). */
 const NUM = { fontFamily: FONT_NUM, color: CSS.text };
@@ -51,29 +45,16 @@ const NUGGET = TIER_COLORS[2];
 /** Golden-ratio hash in 0..1 for a stable, irregular heap. */
 const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 
-/** Centre of the geode rings and of the camera zoom: the middle of the belt and Vault. */
-const GEODE = { x: LAYOUT.beltX + LAYOUT.beltW / 2, y: (LAYOUT.slotY0 + LAYOUT.vault.y + LAYOUT.vault.h) / 2 };
+/** Centre of the geode rings: the middle of the main lane and the Drill. */
+const GEODE = { x: LAYOUT.beltX + LAYOUT.beltW / 2, y: (LAYOUT.slotY0 + LAYOUT.drill.y + LAYOUT.drill.h) / 2 };
 
 /** Card progress bar in the top bar. */
 const PROG = { x: 780, w: 170 };
 /** Depth readout and layer bar in the top bar (D1, where the diamond counter was). */
 const DEPTH = { x: 300, w: 220 };
-
-/** Shop tabs on screen: the upgrade tabs, then the Seals tab (M16), paid in Seals. */
-type UiTab = ShopTab | 'Seals';
-const UI_TABS: UiTab[] = [...TABS, 'Seals'];
 /** Shop row height and step. */
 const ROW_H = 64;
 const ROW_STEP = 76;
-
-interface SealRow {
-  id: SealUpgradeId;
-  box: Phaser.GameObjects.Container;
-  glow: Phaser.GameObjects.Graphics;
-  title: Phaser.GameObjects.Text;
-  detail: Phaser.GameObjects.Text;
-  price: Phaser.GameObjects.Text;
-}
 
 interface ShopRow {
   id: UpgradeId;
@@ -85,60 +66,58 @@ interface ShopRow {
   price: Phaser.GameObjects.Text;
 }
 
+/** A machine's box on screen (D3: smelters, transfer arms and Assemblers share one kind of box). */
+interface MachineObj {
+  kind: MachineKind;
+  index: number;
+  box: Phaser.GameObjects.Rectangle;
+  /** Set when a press turned into a drag, so the release doesn't count as a click. */
+  dragged: boolean;
+}
+
 /** Width of one shop tab button: the tabs share the row, 4 px apart. */
 function tabWidth(w: number, n: number): number {
   return (w - 4 * (n - 1)) / n;
 }
 
+const spotKey = (lane: number, slot: number) => `${lane}:${slot}`;
+
 export class MainScene extends Phaser.Scene {
   sim!: SimState;
   private gfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
-  /** Smelter contents and arms (M17), above the smelter boxes. */
+  /** Machine contents and arms, above the machine boxes. */
   private smelterGfx!: Phaser.GameObjects.Graphics;
   /** Gem bloom, drawn additively under the gems. */
   private glowGfx!: Phaser.GameObjects.Graphics;
-  /** Geode rings, and the Smelt Down count they were drawn for. */
+  /** Geode rings, drawn once. */
   private bgGfx!: Phaser.GameObjects.Graphics;
-  private ringsDrawn = -1;
-  /** The UI camera (zoom 1). The main camera shows the world and zooms out with Depth. */
+  private ringsDrawn = false;
+  /** The UI camera. The main camera shows the world (it no longer zooms: Depth is gone). */
   private uiCam!: Phaser.Cameras.Scene2D.Camera;
   /** Objects drawn by the world camera; everything else is UI. */
   private worldObjs = new Set<Phaser.GameObjects.GameObject>();
   private trayText!: Phaser.GameObjects.Text;
-  /** One box per owned smelter, same index as sim.smelters (M17). Its contents and arm are drawn in draw(). */
-  private smelterObjs: Phaser.GameObjects.Rectangle[] = [];
-  /** Real-time ms (visual clock) of each slot's last arm move and its kind; and of each slot's last finished smelt. */
-  private armStart = new Map<number, { at: number; kind: 'in' | 'out'; tier: Tier }>();
-  private smeltStart = new Map<number, number>();
-  private dragging: { index: number; origin: number | null } | null = null;
-  /** One box + label per owned Compactor, same index as sim.compactors. */
-  private compObjs: { box: Phaser.GameObjects.Rectangle; label: Phaser.GameObjects.Text; dragged: boolean }[] = [];
-  private compDragging: { index: number; origin: number | null } | null = null;
-  private goalTextObj!: Phaser.GameObjects.Text;
-  private compTitle!: Phaser.GameObjects.Text;
+  /** One box per owned machine, by kind, same index as the sim's lists. */
+  private machineObjs: Record<MachineKind, MachineObj[]> = { smelter: [], arm: [], assembler: [] };
+  /** Visual ms of each machine spot's last arm move and its kind; and of each spot's last finished smelt. */
+  private armStart = new Map<string, { at: number; kind: 'in' | 'out' | 'across'; tier: Tier }>();
+  private smeltStart = new Map<string, number>();
+  private dragging: { kind: MachineKind; index: number; origin: { lane: number; slot: number } | null } | null = null;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
-  /** M14b: shaped sparks, chain rings, coin fountain, Prism Charge and rail shimmer. */
+  /** M14b: shaped sparks, chain rings, coin fountain and rail shimmer. */
   private juice!: Juice;
-  /** Real-time ms when each slot last received a merge (squash-and-pop). */
-  private popStart: number[] = [];
+  /** Visual ms when each lane slot last received a merge (squash-and-pop), keyed lane:slot. */
+  private popStart = new Map<string, number>();
   private popChain = 0;
   private lastPopMs = -Infinity;
   private coinsText!: Phaser.GameObjects.Text;
   private rateText!: Phaser.GameObjects.Text;
-  private shopTab: UiTab = 'Miners';
+  private shopTab: ShopTab = 'Miners';
   private buyMode: BuyMode = 1;
   private shopRows: ShopRow[] = [];
-  private tabButtons: { tab: UiTab; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
-  /** M16: Seals tab rows, the Foreman's auto-reroll switch, the order cards, and the texts the Seals tab hides. */
-  private sealRows: SealRow[] = [];
-  private rerollSwitch!: Phaser.GameObjects.Text;
-  private sealNote!: Phaser.GameObjects.Text;
+  private tabButtons: { tab: ShopTab; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
   private helpText!: Phaser.GameObjects.Text;
-  /** Hidden in D1 (legacy.orders / legacy.nugget off): not built at all. */
-  private ordersUi?: OrdersUi;
-  /** Shop tabs shown: the Seals tab only with legacy.seals. */
-  private tabs: UiTab[] = [...TABS];
   /** The Great Drill (D1), its top-bar depth readout, and the slow motion of a part landing. */
   private drillUi!: DrillUi;
   private depthText!: Phaser.GameObjects.Text;
@@ -164,40 +143,28 @@ export class MainScene extends Phaser.Scene {
   private saveNoticeText = '';
   private loadedSave = false;
   private heap!: { zone: Phaser.GameObjects.Zone; gfx: Phaser.GameObjects.Graphics; label: Phaser.GameObjects.Text };
-  /** Nuggets flying into the Vault after a sweep (real-time ms start). */
+  /** Nuggets flying into the Drill after a sweep (real-time ms start). */
   private sweep: { start: number; from: { x: number; y: number; diamond: boolean }[] } | null = null;
   private muteText!: Phaser.GameObjects.Text;
   private motionText!: Phaser.GameObjects.Text;
-  /** Diamond Moment now playing (real-time ms start), its ring and banner. */
-  private moment: { start: number; text: string } | null = null;
-  private momentGfx!: Phaser.GameObjects.Graphics;
-  private momentText!: Phaser.GameObjects.Text;
-  /** Visual clock: runs slow during a Diamond Moment while the sim keeps its speed. */
+  /** Visual clock: runs slow while a Drill part lands, while the sim keeps its speed. */
   private visualNow = 0;
   private progress!: { bar: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
   private cardUi!: {
     root: Phaser.GameObjects.Container;
     title: Phaser.GameObjects.Text;
     cards: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text; level: Phaser.GameObjects.Text }[];
-    /** Crystal Charm slots (M15): click to cycle, only while this overlay is up. */
-    charms: { bg: Phaser.GameObjects.Rectangle; name: Phaser.GameObjects.Text; text: Phaser.GameObjects.Text }[];
   };
-  /** M15: onboarding guide, Geode Nugget, and the charms line in the shop column. */
+  /** M15: onboarding guide. */
   private guide!: GuideUi;
-  private nuggetUi?: NuggetUi;
-  private charmLine!: Phaser.GameObjects.Text;
 
   private smeltBtn!: { box: Phaser.GameObjects.Container; glow: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
   private smeltUi!: { root: Phaser.GameObjects.Container; body: Phaser.GameObjects.Text };
   private smeltOpen = false;
   private blueprintBtn!: { box: Phaser.GameObjects.Container; text: Phaser.GameObjects.Text };
-  /** Vein choice overlay (M13), shown after a Smelt Down. */
-  private veinUi!: { root: Phaser.GameObjects.Container; previews: Phaser.GameObjects.Graphics[] };
   /** Rush mode (M13): real-time ms of recent pops, and whether the rush look is on now. */
   private popTimes: number[] = [];
   private rush = false;
-  /** Smelters clicked (not dragged): a click cycles the recipe. */
-  private smelterDragged: boolean[] = [];
 
   constructor() {
     super('main');
@@ -217,7 +184,6 @@ export class MainScene extends Phaser.Scene {
     this.glowGfx = this.world(this.add.graphics().setDepth(3).setBlendMode(Phaser.BlendModes.ADD));
     this.itemGfx = this.world(this.add.graphics().setDepth(3));
     this.smelterGfx = this.world(this.add.graphics().setDepth(6));
-    this.popStart = new Array(this.sim.slots.length).fill(-Infinity);
     this.input.mouse!.disableContextMenu();
     this.input.dragDistanceThreshold = 3;
 
@@ -238,12 +204,10 @@ export class MainScene extends Phaser.Scene {
     }).setDepth(4));
     this.juice = new Juice(this, (o) => this.world(o), this.sim.settings);
 
-    // Smelter tray
+    // Machine tray (D3: left column, under the Drill panel)
     const t = LAYOUT.tray;
-    this.world(this.add.text(t.x + t.w / 2, 54, 'SMELTERS', { ...FONT, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0));
-    this.trayText = this.world(this.add.text(t.x + t.w / 2, 70, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(0.5, 0));
-    this.compTitle = this.world(this.add.text(t.x + t.w / 2, COMP_TRAY_Y, 'COMPACTOR', { ...FONT, fontSize: '12px', color: CSS.dim })
-      .setOrigin(0.5, 0).setVisible(false));
+    this.world(this.add.text(t.x, t.y, 'MACHINES', { ...FONT, fontSize: '13px', color: CSS.dim }));
+    this.trayText = this.world(this.add.text(t.x + t.w, t.y + 1, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(1, 0));
 
     // Top bar: one slim row (40 px). Name, depth with the layer bar, coins and coins/s, card progress, toggles.
     const bar = this.add.graphics();
@@ -255,19 +219,14 @@ export class MainScene extends Phaser.Scene {
     this.coinsText = this.add.text(LAYOUT.width / 2, LAYOUT.topBarH / 2, '', { ...NUM, fontSize: '18px', fontStyle: '600' })
       .setOrigin(0.5);
     this.rateText = this.add.text(0, LAYOUT.topBarH / 2 + 1, '', { ...NUM, fontSize: '12px', color: CSS.dim }).setOrigin(0, 0.5);
-    // Goal counter (left of the coins, clear of the test panel). D1 hides it (legacy.goalCounter) for the Drill's depth.
-    this.goalTextObj = this.add.text(300, 12, '', { ...NUM, fontSize: '15px', color: TIER_CSS[4] })
-      .setVisible(this.sim.settings.legacy.goalCounter);
-    this.depthText = this.add.text(DEPTH.x, 5, '', { ...NUM, fontSize: '14px', fontStyle: '600' })
-      .setVisible(!this.sim.settings.legacy.goalCounter);
-    this.layerText = this.add.text(DEPTH.x + DEPTH.w, 6, '', { ...FONT, fontSize: '12px', color: CSS.dim }).setOrigin(1, 0)
-      .setVisible(!this.sim.settings.legacy.goalCounter);
+    this.depthText = this.add.text(DEPTH.x, 5, '', { ...NUM, fontSize: '14px', fontStyle: '600' });
+    this.layerText = this.add.text(DEPTH.x + DEPTH.w, 6, '', { ...FONT, fontSize: '12px', color: CSS.dim }).setOrigin(1, 0);
     this.depthBar = this.add.graphics();
     // In-game name (stays until Oscar picks a new one)
     this.add.text(16, LAYOUT.topBarH / 2, 'Motherlode Express', { ...FONT, fontSize: '16px', fontStyle: '500', color: CSS.accent })
       .setOrigin(0, 0.5);
 
-    // The Great Drill (D1) replaces the Vault at the foot of the belt.
+    // The Great Drill (D1) at the foot of the main lane.
     this.drillUi = new DrillUi(this, (o) => this.world(o), () => this.sim, {
       save: () => void this.save(),
       sparks: (x, y, tier, n) => {
@@ -287,26 +246,9 @@ export class MainScene extends Phaser.Scene {
 
     this.createShop();
     this.createHeap();
-    this.momentGfx = this.world(this.add.graphics().setDepth(6));
-    this.momentText = this.world(this.add.text(LAYOUT.beltX + LAYOUT.beltW / 2, 300, '', {
-      ...FONT, fontSize: '28px', color: TIER_CSS[4], stroke: CSS.background, strokeThickness: 5,
-    }).setOrigin(0.5).setDepth(7).setVisible(false));
     this.createCards();
     this.createSmelt();
-    this.createVeins();
     this.guide = new GuideUi(this, () => this.sim, () => void this.save());
-    if (this.sim.settings.legacy.nugget) this.nuggetUi = new NuggetUi(this, (o) => this.world(o), () => this.sim, (x, y) => {
-      this.sparks.particleTint = TIER_COLORS[2];
-      this.sparks.emitParticleAt(x, y, this.sim.settings.juice.sparks[2]);
-      void this.save();
-    });
-    // M16: order cards beside the Vault (UI camera: they don't zoom with Depth). Hidden in D1.
-    if (this.sim.settings.legacy.orders) this.ordersUi = new OrdersUi(this, () => this.sim, (x, y, tier) => {
-      // Sparks live in the world (zoomed) camera; the cards are on the UI camera.
-      const at = this.toWorld(x, y);
-      this.sparks.particleTint = TIER_COLORS[tier];
-      this.sparks.emitParticleAt(at.x, at.y, this.sim.settings.juice.sparks[Math.min(tier, this.sim.settings.juice.sparks.length - 1)]);
-    }, () => void this.save());
 
     // Mute
     this.muteText = this.add.text(LAYOUT.width - 112, LAYOUT.topBarH / 2, '', { ...FONT, fontSize: '12px', color: CSS.dim })
@@ -316,13 +258,12 @@ export class MainScene extends Phaser.Scene {
         this.prefs.muted = !this.prefs.muted;
         void this.save();
       });
-    // Reduce motion: Diamond Moments play only their sound; the heap sweeps in at once.
+    // Reduce motion: no shakes, flashes or rings; the heap sweeps in at once.
     this.motionText = this.add.text(LAYOUT.width - 16, LAYOUT.topBarH / 2, '', { ...FONT, fontSize: '12px', color: CSS.dim })
       .setOrigin(1, 0.5).setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
         this.prefs.reduceMotion = !this.prefs.reduceMotion;
-        if (this.prefs.reduceMotion) this.endMoment();
         console.log(`reduce motion: ${this.prefs.reduceMotion ? 'on' : 'off'}`);
         void this.save();
       });
@@ -343,11 +284,9 @@ export class MainScene extends Phaser.Scene {
       if (new URLSearchParams(location.search).has('fpstest')) this.runFpsTest();
     }
 
-    // Two cameras (M12): the world zooms out with Depth around the geode centre; the UI never zooms.
+    // Two cameras (M12): the world camera and the UI camera (the world no longer zooms out: Depth is gone).
     const cam = this.cameras.main;
     cam.setBackgroundColor(COLOR.background);
-    cam.setOrigin(GEODE.x / LAYOUT.width, GEODE.y / LAYOUT.height);
-    cam.setZoom(depthZoom(this.sim.settings, this.sim.depth));
     this.uiCam = this.cameras.add(0, 0, LAYOUT.width, LAYOUT.height);
     for (const o of this.children.list) {
       if (this.worldObjs.has(o)) this.uiCam.ignore(o);
@@ -385,9 +324,8 @@ export class MainScene extends Phaser.Scene {
     });
 
     // Tabs
-    this.tabs = this.sim.settings.legacy.seals ? [...UI_TABS] : [...TABS];
-    const tw = tabWidth(w, this.tabs.length);
-    this.tabs.forEach((tab, i) => {
+    const tw = tabWidth(w, TABS.length);
+    TABS.forEach((tab, i) => {
       const bx = x0 + i * (tw + 4);
       const bg = this.add.rectangle(bx, 86, tw, 30, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
@@ -420,63 +358,22 @@ export class MainScene extends Phaser.Scene {
       this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
     }
 
-    // Seals tab (M16): Seal upgrades, bought with Seals from filled orders.
-    SEAL_UPGRADES.forEach((u, k) => {
-      const box = this.add.container(x0, 132 + k * ROW_STEP);
-      const glow = this.add.graphics();
-      const bg = this.add.rectangle(0, 0, w, ROW_H, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerdown', (p: Phaser.Input.Pointer) => {
-          if (!p.leftButtonDown() || !buySeal(this.sim, u.id)) return;
-          console.log(`seals: bought ${u.name} (${this.sim.seals} Seals left)`);
-          void this.save();
-        });
-      const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
-      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim });
-      const price = this.add.text(w - 12, 9, '', { ...NUM, fontSize: '14px', color: CSS.accent, align: 'right' }).setOrigin(1, 0);
-      box.add([glow, bg, title, detail, price]);
-      this.sealRows.push({ id: u.id, box, glow, title, detail, price });
-    });
-    const swY = 132 + SEAL_UPGRADES.length * ROW_STEP;
-    this.rerollSwitch = this.add.text(x0, swY, '', { ...FONT, fontSize: '14px', color: CSS.text, backgroundColor: CSS.belt, padding: { x: 8, y: 5 } })
-      .setInteractive({ useHandCursor: true })
-      .on('pointerdown', (p: Phaser.Input.Pointer) => {
-        if (!p.leftButtonDown() || !setAutoReroll(this.sim, !this.sim.autoReroll)) return;
-        console.log(`foreman auto-reroll: ${this.sim.autoReroll ? 'on' : 'off'}`);
-        void this.save();
+    // Below the longest tab (Machines, 4 rows).
+    this.blockedText = this.add.text(x0, 440, '', { ...FONT, fontSize: '13px' });
+    this.helpText = this.add.text(x0, 464,
+      'Drag machines into the gap right of a lane. Right-click one to put it back; click it to change its setting. ' +
+      'Only the main lane (middle) feeds the Drill: other lanes sell at their foot. Transfer arms swing items toward the main lane.', {
+        ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
       });
-    this.sealNote = this.add.text(x0, swY + 36, '', { ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w } });
-
-    this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
-    this.helpText = this.add.text(x0, 430, this.sim.settings.legacy.compactor
-      ? 'Drag smelters beside the belt and Compactors onto it (not at rocks). Right-click one to put it back. ' +
-        'Click a smelter to change what it smelts; click a Compactor to change its tier.'
-      : 'Drag smelters beside the belt. Right-click one to put it back. Click a smelter to change what it smelts. ' +
-        'Gems reaching the Drill dig; what it can\'t eat sells for coins.', {
-      ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
-    });
-    // Crystal Charms (M15): what each slot holds. Swaps happen on the card overlay.
-    this.charmLine = this.add.text(x0, 508, '', { ...FONT, fontSize: '14px', color: CSS.dim, wordWrap: { width: w }, lineSpacing: 3 });
   }
 
-  /** Charms line in the shop column: the open slots' charms, and when the next slot opens. */
-  private updateCharmLine(): void {
-    const s = this.sim;
-    const parts: string[] = [];
-    for (let k = 0; k < s.charms.length; k++) {
-      if (k < s.charmSlotsOpen) parts.push(s.charms[k] ? CHARM_TEXT[s.charms[k]!].name : 'empty');
-    }
-    const next = s.charmSlotsOpen < s.charms.length ? `next slot at ${formatNumber(charmSlotOpensAt(s, s.charmSlotsOpen))} coins` : '';
-    this.charmLine.setText(`Charms: ${parts.length > 0 ? parts.join(' · ') : 'none yet'}\n${next ? `${next}. ` : ''}Swap them when you pick a card.`);
-  }
-
-  /** Screen rectangle the guide outlines for a step. The world camera is at zoom 1 on a new save (Depth 0). */
+  /** Screen rectangle the guide outlines for a step. */
   private guideTarget(step: GuideStep): Rect | null {
     const s = this.sim;
     const x0 = LAYOUT.shop.x + 16;
     const w = LAYOUT.shop.w - 32;
-    const tw = tabWidth(w, this.tabs.length);
-    const tab = (t: ShopTab): Rect => ({ x: x0 + this.tabs.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
+    const tw = tabWidth(w, TABS.length);
+    const tab = (t: ShopTab): Rect => ({ x: x0 + TABS.indexOf(t) * (tw + 4), y: 86, w: tw, h: 30 });
     const row = (id: UpgradeId): Rect => {
       const u = UPGRADES.find((x) => x.id === id)!;
       const k = UPGRADES.filter((x) => x.tab === u.tab).indexOf(u);
@@ -487,14 +384,16 @@ export class MainScene extends Phaser.Scene {
       case 'smelt': {
         const m = s.smelters.find((x) => x.slot !== null);
         if (!m) return null;
-        return { x: LAYOUT.beltX - 8, y: slotTop(m.slot!) - 4, w: LAYOUT.smelter.x + LAYOUT.smelter.w + 8 - LAYOUT.beltX, h: LAYOUT.slotH + 8 };
+        const off = laneOffset(s, m.lane);
+        const right = machineCx(off) + LAYOUT.machine.w / 2;
+        return { x: laneLeft(off) - 8, y: slotTop(m.slot!) - 4, w: right + 8 - laneLeft(off), h: LAYOUT.slotH + 8 };
       }
       case 'smelter': {
         const k = s.smelters.findIndex((x) => x.slot === null);
         if (k < 0) return inShop('Machines', 'smelters');
-        const t = LAYOUT.tray;
-        const sm = LAYOUT.smelter;
-        return { x: t.x + (t.w - sm.w) / 2, y: 120 - sm.h / 2, w: sm.w, h: sm.h };
+        const o = this.machineObjs.smelter[k];
+        if (!o) return null;
+        return { x: o.box.x - LAYOUT.machine.w / 2, y: o.box.y - LAYOUT.machine.h / 2, w: LAYOUT.machine.w, h: LAYOUT.machine.h };
       }
       case 'miner': return inShop('Miners', 'miners');
       case 'belt': return inShop('Belt', 'beltSpeed');
@@ -510,49 +409,13 @@ export class MainScene extends Phaser.Scene {
     const w = LAYOUT.shop.w - 32;
     const h = ROW_H;
     const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
-    for (const b of this.tabButtons) {
-      b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
-      // Seals tab: a dot when a Seal upgrade is affordable.
-      if (b.tab === 'Seals') b.text.setText(SEAL_UPGRADES.some((u) => canBuySeal(s, u.id)) ? 'Seals •' : 'Seals');
-    }
-    const seals = this.shopTab === 'Seals';
-    for (const m of this.modeButtons) { m.bg.setVisible(!seals); m.text.setVisible(!seals); }
-    this.blockedText.setVisible(!seals);
-    this.helpText.setVisible(!seals);
-    this.charmLine.setVisible(!seals && s.settings.legacy.charms);
-    this.rerollSwitch.setVisible(seals);
-    this.sealNote.setVisible(seals);
-    for (const r of this.sealRows) {
-      r.box.setVisible(seals);
-      if (!seals) continue;
-      const u = SEAL_UPGRADES.find((x) => x.id === r.id)!;
-      const max = sealMaxLevel(s, r.id);
-      const maxed = sealMaxed(s, r.id);
-      const ok = canBuySeal(s, r.id);
-      r.title.setText(r.id === 'foreman' ? u.name : `${u.name}  ${Number.isFinite(max) ? `Lv ${sealLevel(s, r.id)}/${max}` : `Lv ${sealLevel(s, r.id)}`}`);
-      r.detail.setText(describeSeal(s, r.id));
-      const cost = sealCost(s, r.id);
-      r.price.setText(maxed ? (r.id === 'foreman' ? 'OWNED' : 'MAX') : `${cost} Seal${cost === 1 ? '' : 's'}`);
-      r.box.setAlpha(ok || maxed ? 1 : 0.4);
-      r.glow.clear();
-      if (ok) {
-        r.glow.lineStyle(8, GLOW, pulse).strokeRoundedRect(-3, -3, w + 6, h + 6, 6);
-        r.glow.lineStyle(2, GLOW, 1).strokeRect(0, 0, w, h);
-      }
-    }
-    if (seals) {
-      this.rerollSwitch.setText(s.foreman ? `Foreman auto-reroll: ${s.autoReroll ? 'On' : 'Off'}` : 'Auto-reroll: buy the Foreman first');
-      this.rerollSwitch.setAlpha(s.foreman ? 1 : 0.4);
-      this.sealNote.setText(`${formatNumber(s.seals)} Seals. Each filled order gives ${s.settings.seals.perOrder}. ` +
-        `Seals and these upgrades survive Smelt Down. Auto-reroll swaps an order no item has gone into for ` +
-        `${s.settings.orders.staleSeconds} s once its tier stops arriving (${Math.round(s.settings.orders.rerollCost * 100)}% of coins each).`);
-    }
+    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
     for (const b of this.modeButtons) {
       b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN, b.mode === this.buyMode ? BTN_ON_ALPHA : 1);
       if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
     }
     for (const r of this.shopRows) {
-      const show = r.tab === this.shopTab && (r.id !== 'compactors' || s.settings.legacy.compactor);
+      const show = r.tab === this.shopTab;
       r.box.setVisible(show);
       if (!show) continue;
       const name = UPGRADES.find((u) => u.id === r.id)!.name;
@@ -650,7 +513,7 @@ export class MainScene extends Phaser.Scene {
     void this.save();
   }
 
-  /** Return heap (M11): the offline pile lies on the floor beside the Vault. One click sweeps it in. */
+  /** Return heap (M11): the offline pile lies on the floor beside the Drill. One click sweeps it in. */
   private createHeap(): void {
     const gfx = this.world(this.add.graphics().setDepth(2));
     const label = this.world(this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 8, '', {
@@ -675,7 +538,7 @@ export class MainScene extends Phaser.Scene {
     const r = this.sim.pendingOffline;
     if (!r) return [];
     const n = heapNuggets(this.sim, r.awaySeconds);
-    const diamonds = Math.min(n, Math.ceil(r.diamonds > 0 ? Math.max(1, n * 0.15) : 0));
+    const diamonds = Math.min(n, Math.ceil(r.metres > 0 ? Math.max(1, n * 0.15) : 0));
     const out = [];
     // Rows of a mound: each row a little narrower and higher than the one below.
     const size = 10;
@@ -727,7 +590,7 @@ export class MainScene extends Phaser.Scene {
       g.fillStyle(NUGGET, glow * 0.4).fillEllipse(HEAP.x + HEAP.w / 2, HEAP.floorY - 4, HEAP.w * 0.8, 14);
       for (const nug of this.heapNuggets()) this.drawNugget(g, nug.x, nug.y, nug.diamond);
     }
-    // Sweep: the nuggets slide into the Vault and fade.
+    // Sweep: the nuggets slide into the Drill and fade.
     if (this.sweep) {
       const p = (this.time.now - this.sweep.start) / this.sim.settings.heap.sweepMs;
       if (p >= 1) this.sweep = null;
@@ -778,44 +641,13 @@ export class MainScene extends Phaser.Scene {
       root.add([bg, name, text, level]);
       cards.push({ bg, name, text, level });
     }
-    // Crystal Charms (M15): 3 slots under the cards. Click a slot to cycle its charm (only now, at a milestone).
-    const cy = y + ch + 34;
-    const charmTitle = this.add.text(LAYOUT.width / 2, y + ch + 10, 'Charms: click a slot to swap (only at a milestone)', {
-      ...FONT, fontSize: '14px', color: CSS.dim,
-    }).setOrigin(0.5, 0);
-    root.add(charmTitle);
-    // D1 hides the charms (legacy.charms).
-    const showCharms = this.sim.settings.legacy.charms;
-    charmTitle.setVisible(showCharms);
-    const charms = [];
-    for (let i = 0; i < n; i++) {
-      const x = x0 + i * (cw + gap);
-      const chh = 100;
-      const bg = this.add.rectangle(x, cy, cw, chh, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.accent, 0.6)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
-        .on('pointerout', () => bg.setStrokeStyle(2, COLOR.accent, 0.6))
-        .on('pointerdown', (p: Phaser.Input.Pointer) => {
-          if (!p.leftButtonDown() || !cycleCharm(this.sim, i)) return;
-          console.log(`charm slot ${i + 1}: ${this.sim.charms[i] ?? 'empty'}`);
-          void this.save();
-        });
-      const name = this.add.text(x + cw / 2, cy + 8, '', { ...FONT, fontSize: '15px', color: CSS.accent }).setOrigin(0.5, 0);
-      const text = this.add.text(x + cw / 2, cy + 30, '', {
-        ...FONT, fontSize: '13px', align: 'center', wordWrap: { width: cw - 20 }, color: CSS.text,
-      }).setOrigin(0.5, 0);
-      root.add([bg, name, text]);
-      for (const o of [bg, name, text]) o.setVisible(showCharms);
-      charms.push({ bg, name, text });
-    }
-    this.cardUi = { root, title, cards, charms };
+    this.cardUi = { root, title, cards };
   }
 
   /** Shows the card overlay (after the return heap is swept in). Returns true while it is up. */
   private updateCards(): boolean {
     const s = this.sim;
-    // Cards wait until the heap is swept in and the vein is picked.
-    const offer = s.pendingOffline || s.veinPending ? null : currentOffer(s);
+    const offer = s.pendingOffline ? null : currentOffer(s);
     this.cardUi.root.setVisible(offer !== null);
     if (!offer) return false;
     const more = s.pendingOverlays - 1;
@@ -828,23 +660,6 @@ export class MainScene extends Phaser.Scene {
       c.name.setText(CARD_TEXT[id].name);
       c.text.setText(CARD_TEXT[id].text(s));
       c.level.setText(`Owned ${lv}/${s.settings.cards[id].max}`);
-    });
-    const swap = canSwapCharms(s);
-    if (s.settings.legacy.charms) this.cardUi.charms.forEach((c, k) => {
-      const open = k < s.charmSlotsOpen;
-      c.bg.input!.enabled = open && swap;
-      c.bg.setAlpha(open ? 1 : 0.4);
-      const id = s.charms[k];
-      if (!open) {
-        c.name.setText(`Slot ${k + 1}: locked`).setColor(CSS.dim);
-        c.text.setText(`Opens at ${formatNumber(charmSlotOpensAt(s, k))} coins`);
-      } else if (!id) {
-        c.name.setText(`Slot ${k + 1}: empty`).setColor(CSS.dim);
-        c.text.setText(`Click to pick one of ${CHARM_IDS.length} charms`);
-      } else {
-        c.name.setText(CHARM_TEXT[id].name).setColor(CSS.accent);
-        c.text.setText(CHARM_TEXT[id].text(s));
-      }
     });
     return true;
   }
@@ -874,7 +689,7 @@ export class MainScene extends Phaser.Scene {
         if (!p.leftButtonDown()) return;
         const placed = restoreBlueprint(this.sim);
         if (placed.length === 0) return;
-        console.log(`blueprint: rebuilt smelters on slots ${placed.join(', ')}`);
+        console.log(`blueprint: rebuilt ${placed.map((e) => `${e.kind} ${e.lane}:${e.slot}`).join(', ')}`);
         void this.save();
       });
     const bpText = this.add.text(w / 2, bh / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
@@ -903,7 +718,7 @@ export class MainScene extends Phaser.Scene {
     const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Break through', COLOR.accent, () => {
       this.smeltOpen = false;
       if (!breakthrough(this.sim)) return;
-      this.replaceSim(this.sim); // rebuild smelter objects for the reset factory
+      this.replaceSim(this.sim); // rebuild machine objects for the reset factory
       const s = this.sim;
       console.log(`breakthrough: geode ${s.drill.geode + 1}, ${s.drill.pastDepth} m behind, parts ${s.drill.built.join(', ')}`);
       this.drillUi.breakthrough();
@@ -918,7 +733,6 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const next = nextGeode(s);
     const ok = canBreakthrough(s);
-    // Shown from the geode floor on (or once a blueprint exists to rebuild).
     this.smeltBtn.box.setVisible(ok);
     const w = LAYOUT.shop.w - 32;
     if (ok && next) this.smeltBtn.text.setText(`BREAKTHROUGH\ninto the ${next.name}`);
@@ -928,12 +742,13 @@ export class MainScene extends Phaser.Scene {
     const missing = blueprintMissing(s);
     this.blueprintBtn.box.setVisible(missing.length > 0);
     if (missing.length > 0) {
-      const free = s.smelters.filter((m) => m.slot === null).length;
-      const buyN = Math.max(0, missing.length - free);
-      const cost = buyN > 0 ? quote(s, 'smelters', 1).cost : 0;
-      this.blueprintBtn.text.setText(`Rebuild last layout\n${missing.length} smelter${missing.length > 1 ? 's' : ''}` +
-        (buyN > 0 ? `, next smelter ${formatNumber(cost)}` : ''));
-      this.blueprintBtn.box.setAlpha(free > 0 || (buyN > 0 && s.coins >= cost && !isMaxed(s, 'smelters')) ? 1 : 0.4);
+      const free = missing.filter((e) => machines(s, e.kind).some((m) => m.slot === null)).length;
+      const kinds = KIND_ORDER.filter((k) => missing.some((e) => e.kind === k))
+        .map((k) => { const n = missing.filter((e) => e.kind === k).length; return `${n} ${KIND_NAME[k]}${n > 1 ? 's' : ''}`; });
+      this.blueprintBtn.text.setText(`Rebuild last layout\n${kinds.join(', ')}`);
+      const id: Record<MachineKind, UpgradeId> = { smelter: 'smelters', arm: 'arms', assembler: 'assemblers' };
+      const canBuyOne = missing.some((e) => quote(s, id[e.kind], 1).count > 0);
+      this.blueprintBtn.box.setAlpha(free > 0 || canBuyOne ? 1 : 0.4);
     }
     this.smeltUi.root.setVisible(this.smeltOpen);
     if (!this.smeltOpen || !next) return this.smeltOpen;
@@ -943,9 +758,9 @@ export class MainScene extends Phaser.Scene {
       `  ${next.twist}`,
       `  Layers: ${next.layers.map((l) => `${l.name} (${l.hard ? 'hard' : 'soft'})`).join(', ')}`,
       '',
-      'Resets: coins, upgrades, smelters, tier unlocks, cards.',
+      'Resets: coins, upgrades, lanes, machines, tier unlocks, cards.',
       `Keeps:  your Drill and every part (${parts}),`,
-      `        Factory Lv ${factoryLevel(s)}, and your smelter layout`,
+      `        Factory Lv ${factoryLevel(s)}, and your machine layout`,
       '        (one click rebuilds it at normal prices).',
       '',
       s.drill.geode + 1 === s.settings.drill.boosterFromGeode
@@ -953,7 +768,6 @@ export class MainScene extends Phaser.Scene {
     ]);
     return true;
   }
-
 
   private updateProgress(): void {
     const s = this.sim;
@@ -965,19 +779,17 @@ export class MainScene extends Phaser.Scene {
     if (p.frac > 0.02) g.fillStyle(TIER_COLORS[2]).fillRoundedRect(PROG.x, 24, Math.max(6, PROG.w * p.frac), 6, 3);
   }
 
-  /** Test panel: swap in a loaded snapshot. Smelter objects are rebuilt to match its smelters. */
+  /** Test panel: swap in a loaded snapshot (also a Breakthrough). Machine objects are rebuilt to match. */
   replaceSim(next: SimState): void {
-    for (const r of this.smelterObjs) r.destroy();
-    this.smelterObjs = [];
-    this.smelterDragged = [];
+    for (const k of KIND_ORDER) {
+      for (const o of this.machineObjs[k]) o.box.destroy();
+      this.machineObjs[k] = [];
+    }
     this.dragging = null;
     this.armStart.clear();
     this.smeltStart.clear();
-    for (const o of this.compObjs) { o.box.destroy(); o.label.destroy(); }
-    this.compObjs = [];
-    this.compDragging = null;
+    this.popStart.clear();
     this.sim = next;
-    this.popStart = new Array(next.slots.length).fill(-Infinity);
     this.updateSparkConfig();
   }
 
@@ -997,204 +809,239 @@ export class MainScene extends Phaser.Scene {
     });
   }
 
-  private makeSmelterObj(index: number): Phaser.GameObjects.Rectangle {
-    const sm = LAYOUT.smelter;
-    const r = this.world(this.add.rectangle(0, 0, sm.w, sm.h, SMELTER_COLOR, 0.14)
-      .setStrokeStyle(2, SMELTER_COLOR).setDepth(2)
+  private makeMachineObj(kind: MachineKind, index: number): MachineObj {
+    const m = LAYOUT.machine;
+    const color = KIND_COLOR[kind];
+    const box = this.world(this.add.rectangle(0, 0, m.w, m.h, color, 0.14)
+      .setStrokeStyle(2, color).setDepth(2)
       .setInteractive({ useHandCursor: true, draggable: true }));
-    r.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      this.smelterDragged[index] = false;
-      if (p.rightButtonDown() && this.sim.smelters[index].slot !== null) {
-        removeSmelter(this.sim, index);
-        void this.save();
-      }
-    });
-    // A click (no drag) cycles the recipe: iron, copper, ... up to the tier below the cap.
-    r.on('pointerup', (p: Phaser.Input.Pointer) => {
-      if (p.button !== 0 || this.smelterDragged[index]) return;
-      if (!cycleSmelterTier(this.sim, index)) return;
-      const t = this.sim.smelters[index].tier;
-      console.log(`smelter ${index}: ${this.sim.settings.smelter.batch} ${TIER_NAMES[t]} → 1 ${TIER_NAMES[smelterOutput(t)]}`);
-      void this.save();
-    });
-    r.on('dragstart', (p: Phaser.Input.Pointer) => {
-      if (p.rightButtonDown()) return;
-      this.smelterDragged[index] = true;
-      const origin = this.sim.smelters[index].slot;
-      removeSmelter(this.sim, index);
-      this.dragging = { index, origin };
-      r.setDepth(5);
-    });
-    r.on('drag', (p: Phaser.Input.Pointer) => {
-      if (this.dragging?.index === index) { const w = this.toWorld(p.x, p.y); r.setPosition(w.x, w.y); }
-    });
-    r.on('dragend', (p: Phaser.Input.Pointer) => {
-      if (this.dragging?.index !== index) return;
-      const { origin } = this.dragging;
-      this.dragging = null;
-      r.setDepth(2);
-      const wp = this.toWorld(p.x, p.y);
-      const slot = this.slotUnder(wp.x, wp.y);
-      const t = LAYOUT.tray;
-      if (slot !== null && canPlaceSmelter(this.sim, index, slot)) placeSmelter(this.sim, index, slot);
-      else if (wp.x >= t.x && wp.x <= t.x + t.w) { void this.save(); return; } // dropped in the tray: stays there
-      else if (origin !== null) placeSmelter(this.sim, index, origin); // invalid drop: snap back
-      void this.save();
-    });
-    return r;
-  }
-
-  /** The belt slot under a point: on the belt (with some slack) or in the smelter column right of it; else null. */
-  private slotUnder(x: number, y: number): number | null {
-    const slack = 24;
-    if (x < LAYOUT.beltX - slack || x > LAYOUT.smelter.x + LAYOUT.smelter.w) return null;
-    const i = Math.floor((y - LAYOUT.slotY0) / LAYOUT.slotH);
-    return i >= 0 && i < this.sim.slots.length ? i : null;
-  }
-
-  private syncSmelters(): void {
-    const s = this.sim;
-    while (this.smelterObjs.length < s.smelters.length) this.smelterObjs.push(this.makeSmelterObj(this.smelterObjs.length));
-    while (this.smelterObjs.length > s.smelters.length) this.smelterObjs.pop()!.destroy();
-    const t = LAYOUT.tray;
-    const sm = LAYOUT.smelter;
-    let k = 0;
-    s.smelters.forEach((m, i) => {
-      const r = this.smelterObjs[i];
-      // A busy furnace glows; a smelter whose output tier isn't unlocked yet is dimmed.
-      const idle = smelterOutput(m.tier) > s.tierCap;
-      const glow = m.busy ? 0.25 + 0.15 * Math.sin(this.visualNow / 90) : 0.14;
-      r.setFillStyle(m.busy ? FURNACE : SMELTER_COLOR, glow).setStrokeStyle(2, m.busy ? FURNACE : SMELTER_COLOR)
-        .setAlpha(idle ? 0.5 : 1);
-      if (this.dragging?.index === i) return;
-      if (m.slot !== null) r.setPosition(sm.x + sm.w / 2, slotTop(m.slot) + LAYOUT.slotH / 2);
-      else r.setPosition(t.x + t.w / 2, 100 + k++ * TRAY_STEP);
-    });
-    this.trayText.setText(`${k} in tray`);
-  }
-
-  /**
-   * A smelter's contents, drawn over its box at (cx, cy): its bin as `batch` pips of the recipe tier (filled for each
-   * item loaded), an arrow, the tier it makes (bright when a finished item waits), and the furnace progress under it.
-   * Placed smelters also get their arm (M17): from the box's left edge to the belt, reaching out on each grab or
-   * set-down and folding back over juice.arm.ms.
-   */
-  private drawSmelter(g: Phaser.GameObjects.Graphics, m: Smelter, cx: number, cy: number, now: number): void {
-    const st = this.sim.settings;
-    const a = st.juice.arm;
-    const sm = LAYOUT.smelter;
-    const t0 = this.smeltStart.get(m.slot ?? -1);
-    const age = t0 === undefined ? 1 : (now - t0) / a.squashMs;
-    const k = age >= 0 && age < 1 ? 1 + Math.sin(Math.PI * age) * (a.squash - 1) : 1;
-    const left = cx - sm.w / 2;
-    const n = st.smelter.batch;
-    for (let i = 0; i < n; i++) {
-      const px = left + 10 + i * (a.pip + 3);
-      g.fillStyle(TIER_COLORS[m.tier], i < m.bin ? 1 : 0.22).fillPoints(shapeAt(m.tier, px, cy - 1, a.pip, a.pip), true);
-    }
-    const ax = left + 12 + n * (a.pip + 3);
-    g.lineStyle(1.5, COLOR.dim).lineBetween(ax - 4, cy - 4, ax, cy - 1).lineBetween(ax, cy - 1, ax - 4, cy + 2);
-    const out = m.ready[0] ?? smelterOutput(m.tier);
-    if (out < TIER_COLORS.length) {
-      const ox = ax + 12 + a.out / 2;
-      g.fillStyle(TIER_COLORS[out], m.ready.length > 0 ? 1 : 0.35).fillPoints(shapeAt(out, ox, cy - 1, a.out * k, a.out * k), true);
-      // More than one finished item waiting: small dots under it.
-      for (let i = 1; i < m.ready.length; i++) g.fillStyle(TIER_COLORS[m.ready[i]]).fillCircle(ox + 8 + i * 4, cy + 5, 1.5);
-    }
-    if (m.busy) g.fillStyle(FURNACE).fillRect(left + 4, cy + sm.h / 2 - 5, (sm.w - 8) * Math.min(1, m.progress), 2);
-    if (m.slot === null) return;
-
-    // The arm: shoulder at the box's left edge, gripper over the belt centre at full reach.
-    const sx = left;
-    const bx = LAYOUT.beltX + LAYOUT.beltW / 2;
-    const ev = this.armStart.get(m.slot);
-    const p = ev ? (now - ev.at) / a.ms : 1;
-    // A grab starts at full reach and folds back; a set-down reaches out and back.
-    const reach = ev && p >= 0 && p < 1 ? (ev.kind === 'in' ? 1 - p : Math.sin(Math.PI * p)) : 0;
-    const rest = sx - 10;
-    const tipX = rest + (bx - rest) * reach;
-    const elbowX = (sx + tipX) / 2;
-    const elbowY = cy - a.lift * (0.4 + 0.6 * reach);
-    g.lineStyle(a.width, COLOR.dim).lineBetween(sx, cy, elbowX, elbowY).lineBetween(elbowX, elbowY, tipX, cy - 2);
-    g.fillStyle(COLOR.text).fillCircle(sx, cy, a.joint).fillCircle(elbowX, elbowY, a.joint);
-    g.lineStyle(2, COLOR.text).lineBetween(tipX - 3, cy - 6, tipX - 3, cy + 2).lineBetween(tipX + 3, cy - 6, tipX + 3, cy + 2);
-    // A grabbed item rides in the gripper on the way back.
-    if (ev && ev.kind === 'in' && p >= 0 && p < 1) {
-      const size = st.look.tierSizePx[Math.min(ev.tier, st.look.tierSizePx.length - 1)] * (1 - 0.4 * p);
-      g.fillStyle(TIER_COLORS[ev.tier]).fillPoints(shapeAt(ev.tier, tipX, cy - 2, size, size), true);
-    }
-  }
-
-  private makeCompObj(index: number) {
-    const box = this.world(this.add.rectangle(0, 0, LAYOUT.machine.w + 20, LAYOUT.machine.h, COMP_COLOR, 0.2)
-      .setStrokeStyle(2, COMP_COLOR).setDepth(2)
-      .setInteractive({ useHandCursor: true, draggable: true }));
-    const label = this.world(this.add.text(0, 0, '', { ...FONT, fontSize: '11px' }).setOrigin(0.5).setDepth(2));
-    const obj = { box, label, dragged: false };
+    const obj: MachineObj = { kind, index, box, dragged: false };
     box.on('pointerdown', (p: Phaser.Input.Pointer) => {
       obj.dragged = false;
-      if (p.rightButtonDown() && this.sim.compactors[index].slot !== null) {
-        removeCompactor(this.sim, index);
+      if (p.rightButtonDown() && machines(this.sim, kind)[index]?.slot !== null) {
+        removeMachine(this.sim, kind, index);
         void this.save();
       }
     });
-    // A click (no drag) cycles the tier it absorbs.
+    // A click (no drag) cycles the setting: a smelter's recipe, an arm's filter, an Assembler's recipe.
     box.on('pointerup', (p: Phaser.Input.Pointer) => {
       if (p.button !== 0 || obj.dragged) return;
-      if (cycleCompactorTier(this.sim, index)) void this.save();
+      const s = this.sim;
+      if (kind === 'smelter' && cycleSmelterTier(s, index)) {
+        const t = s.smelters[index].tier;
+        console.log(`smelter ${index}: ${s.settings.smelter.batch} ${TIER_NAMES[t]} → 1 ${TIER_NAMES[smelterOutput(t)]}`);
+      } else if (kind === 'arm' && cycleArmFilter(s, index)) {
+        const f = s.arms[index].filter;
+        console.log(`transfer arm ${index}: moves ${f === null ? 'anything' : TIER_NAMES[f]}`);
+      } else if (kind === 'assembler' && cycleAssemblerRecipe(s, index)) {
+        const r = s.assemblers[index].recipe;
+        const [a, b] = recipeInputs(r);
+        console.log(`assembler ${index}: ${TIER_NAMES[a]} + ${TIER_NAMES[b]} → ${TIER_NAMES[craftedTier(r)]}`);
+      } else return;
+      void this.save();
     });
     box.on('dragstart', (p: Phaser.Input.Pointer) => {
       if (p.rightButtonDown()) return;
       obj.dragged = true;
-      const origin = this.sim.compactors[index].slot;
-      removeCompactor(this.sim, index);
-      this.compDragging = { index, origin };
+      const mm = machines(this.sim, kind)[index];
+      const origin = mm.slot !== null ? { lane: mm.lane, slot: mm.slot } : null;
+      removeMachine(this.sim, kind, index);
+      this.dragging = { kind, index, origin };
       box.setDepth(5);
-      label.setDepth(5);
     });
     box.on('drag', (p: Phaser.Input.Pointer) => {
-      if (this.compDragging?.index === index) { const w = this.toWorld(p.x, p.y); box.setPosition(w.x, w.y); }
+      if (this.dragging?.kind === kind && this.dragging.index === index) { const w = this.toWorld(p.x, p.y); box.setPosition(w.x, w.y); }
     });
     box.on('dragend', (p: Phaser.Input.Pointer) => {
-      if (this.compDragging?.index !== index) return;
-      const { origin } = this.compDragging;
-      this.compDragging = null;
+      if (this.dragging?.kind !== kind || this.dragging.index !== index) return;
+      const { origin } = this.dragging;
+      this.dragging = null;
       box.setDepth(2);
-      label.setDepth(2);
       const wp = this.toWorld(p.x, p.y);
-      const slot = this.slotUnder(wp.x, wp.y);
+      const spot = this.spotUnder(wp.x, wp.y);
       const t = LAYOUT.tray;
-      if (slot !== null && canPlaceCompactor(this.sim, index, slot)) placeCompactor(this.sim, index, slot);
-      else if (wp.x >= t.x && wp.x <= t.x + t.w) return;
-      else if (origin !== null) placeCompactor(this.sim, index, origin);
+      if (spot && canPlace(this.sim, kind, index, spot.lane, spot.slot)) place(this.sim, kind, index, spot.lane, spot.slot);
+      else if (wp.x >= t.x && wp.x <= t.x + t.w && wp.y >= t.y) { void this.save(); return; } // dropped in the tray
+      else if (origin) place(this.sim, kind, index, origin.lane, origin.slot); // invalid drop: snap back
       void this.save();
     });
     return obj;
   }
 
-  private syncCompactors(): void {
+  /**
+   * The machine spot under a point (D3): over a lane's belt or the gap right of it, the lane and slot; else null.
+   * The nearest lane wins, so a drop a little left of a gap still counts.
+   */
+  private spotUnder(x: number, y: number): { lane: number; slot: number } | null {
     const s = this.sim;
-    while (this.compObjs.length < s.compactors.length) this.compObjs.push(this.makeCompObj(this.compObjs.length));
-    while (this.compObjs.length > s.compactors.length) {
-      const o = this.compObjs.pop()!;
-      o.box.destroy();
-      o.label.destroy();
+    const i = Math.floor((y - LAYOUT.slotY0) / LAYOUT.slotH);
+    if (i < 0 || i >= s.settings.slotCount) return null;
+    for (let k = 0; k < s.lanes.length; k++) {
+      const left = laneLeft(laneOffset(s, k));
+      if (x >= left - 6 && x < left + LAYOUT.lanePitch - 6) return { lane: k, slot: i };
     }
-    this.compTitle.setVisible(s.compactors.length > 0);
+    return null;
+  }
+
+  /** The box of each machine where it belongs now: beside its slot, or in the tray. */
+  private syncMachines(): void {
+    const s = this.sim;
     const t = LAYOUT.tray;
-    const need = compactorNeed(s);
+    const mw = LAYOUT.machine.w;
     let k = 0;
-    s.compactors.forEach((c, i) => {
-      const o = this.compObjs[i];
-      if (this.compDragging?.index !== i) {
-        if (c.slot !== null) o.box.setPosition(LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(c.slot) + LAYOUT.slotH / 2);
-        else o.box.setPosition(t.x + t.w / 2, COMP_TRAY_Y + 34 + k++ * (LAYOUT.machine.h + 8));
-      }
-      const idle = compactorOutput(s, c.tier) > s.tierCap;
-      o.box.setAlpha(idle ? 0.5 : 1);
-      o.label.setPosition(o.box.x, o.box.y);
-      o.label.setText(`${TIER_NAMES[c.tier]} ${c.count}/${need}`);
-    });
+    for (const kind of KIND_ORDER) {
+      const list = machines(s, kind);
+      const objs = this.machineObjs[kind];
+      while (objs.length < list.length) objs.push(this.makeMachineObj(kind, objs.length));
+      while (objs.length > list.length) objs.pop()!.box.destroy();
+      list.forEach((m, i) => {
+        const o = objs[i];
+        const color = KIND_COLOR[kind];
+        if (kind === 'smelter') {
+          const sm = m as Smelter;
+          // A busy furnace glows; a smelter whose output tier isn't unlocked yet is dimmed.
+          const glow = sm.busy ? 0.25 + 0.15 * Math.sin(this.visualNow / 90) : 0.14;
+          o.box.setFillStyle(sm.busy ? FURNACE : color, glow).setStrokeStyle(2, sm.busy ? FURNACE : color)
+            .setAlpha(smelterOutput(sm.tier) > s.tierCap ? 0.5 : 1);
+        } else if (kind === 'assembler') {
+          const a = m as Assembler;
+          o.box.setFillStyle(color, a.busy ? 0.3 + 0.1 * Math.sin(this.visualNow / 90) : 0.14);
+        }
+        if (this.dragging?.kind === kind && this.dragging.index === i) return;
+        if (m.slot !== null) o.box.setPosition(machineCx(laneOffset(s, m.lane)), slotCy(m.slot));
+        else {
+          const col = k % t.cols;
+          const row = Math.floor(k / t.cols);
+          o.box.setPosition(t.x + mw / 2 + col * ((t.w - mw) / (t.cols - 1)), t.y + 30 + row * t.rowH);
+          k++;
+        }
+      });
+    }
+    this.trayText.setText(k > 0 ? `${k} to place` : 'all placed');
+  }
+
+  /** Recent arm motion at a machine spot: 0 at rest, 1 at full reach (a grab folds back, a set-down reaches out and back). */
+  private reach(key: string, now: number): { reach: number; ev?: { at: number; kind: 'in' | 'out' | 'across'; tier: Tier }; p: number } {
+    const a = this.sim.settings.juice.arm;
+    const ev = this.armStart.get(key);
+    const p = ev ? (now - ev.at) / a.ms : 1;
+    if (!ev || p < 0 || p >= 1) return { reach: 0, p: 1 };
+    return { reach: ev.kind === 'in' ? 1 - p : Math.sin(Math.PI * p), ev, p };
+  }
+
+  /** An arm from (sx, cy) reaching toward tipTo; returns the tip x. */
+  private drawArm(g: Phaser.GameObjects.Graphics, sx: number, cy: number, tipTo: number, reach: number): number {
+    const a = this.sim.settings.juice.arm;
+    const dir = Math.sign(tipTo - sx) || -1;
+    const rest = sx + dir * 10;
+    const tipX = rest + (tipTo - rest) * reach;
+    const elbowX = (sx + tipX) / 2;
+    const elbowY = cy - a.lift * (0.4 + 0.6 * reach);
+    g.lineStyle(a.width, COLOR.dim).lineBetween(sx, cy, elbowX, elbowY).lineBetween(elbowX, elbowY, tipX, cy - 2);
+    g.fillStyle(COLOR.text).fillCircle(sx, cy, a.joint).fillCircle(elbowX, elbowY, a.joint);
+    g.lineStyle(2, COLOR.text).lineBetween(tipX - 3, cy - 6, tipX - 3, cy + 2).lineBetween(tipX + 3, cy - 6, tipX + 3, cy + 2);
+    return tipX;
+  }
+
+  /** A gem riding in a gripper. */
+  private drawCarried(g: Phaser.GameObjects.Graphics, tier: Tier, x: number, y: number, k: number): void {
+    const look = this.sim.settings.look;
+    const size = look.tierSizePx[Math.min(tier, look.tierSizePx.length - 1)] * k;
+    g.fillStyle(TIER_COLORS[tier]).fillPoints(shapeAt(tier, x, y, size, size), true);
+  }
+
+  /**
+   * A smelter's contents, drawn over its box at (cx, cy): its bin as `batch` pips of the recipe tier (filled for each
+   * item loaded), an arrow, the tier it makes (bright when a finished item waits), and the furnace progress under it.
+   * Placed smelters also get their arm (M17): from the box's left edge to its lane.
+   */
+  private drawSmelter(g: Phaser.GameObjects.Graphics, m: Smelter, cx: number, cy: number, now: number): void {
+    const st = this.sim.settings;
+    const a = st.juice.arm;
+    const mw = LAYOUT.machine.w;
+    const key = m.slot !== null ? spotKey(m.lane, m.slot) : '';
+    const t0 = this.smeltStart.get(key);
+    const age = t0 === undefined ? 1 : (now - t0) / a.squashMs;
+    const k = age >= 0 && age < 1 ? 1 + Math.sin(Math.PI * age) * (a.squash - 1) : 1;
+    const left = cx - mw / 2;
+    const n = st.smelter.batch;
+    const pip = 6;
+    for (let i = 0; i < n; i++) {
+      const px = left + 7 + i * (pip + 2);
+      g.fillStyle(TIER_COLORS[m.tier], i < m.bin ? 1 : 0.22).fillPoints(shapeAt(m.tier, px, cy - 1, pip, pip), true);
+    }
+    const ax = left + 8 + n * (pip + 2);
+    g.lineStyle(1.5, COLOR.dim).lineBetween(ax - 3, cy - 4, ax, cy - 1).lineBetween(ax, cy - 1, ax - 3, cy + 2);
+    const out = m.ready[0] ?? smelterOutput(m.tier);
+    if (out < TIER_COLORS.length) {
+      const ox = ax + 9 + a.out / 2 - 2;
+      g.fillStyle(TIER_COLORS[out], m.ready.length > 0 ? 1 : 0.35).fillPoints(shapeAt(out, ox, cy - 1, (a.out - 2) * k, (a.out - 2) * k), true);
+      for (let i = 1; i < m.ready.length; i++) g.fillStyle(TIER_COLORS[m.ready[i]]).fillCircle(ox + 6 + i * 3, cy + 6, 1.5);
+    }
+    if (m.busy) g.fillStyle(FURNACE).fillRect(left + 4, cy + LAYOUT.machine.h / 2 - 5, (mw - 8) * Math.min(1, m.progress), 2);
+    if (m.slot === null) return;
+    const r = this.reach(key, now);
+    const tipX = this.drawArm(g, left, cy, laneCx(laneOffset(this.sim, m.lane)), r.reach);
+    if (r.ev && r.ev.kind === 'in') this.drawCarried(g, r.ev.tier, tipX, cy - 2, 1 - 0.4 * r.p);
+  }
+
+  /**
+   * A transfer arm (D3): its filter (a tier, or "any") and an arrow toward the main lane in the box; a long arm that
+   * swings each item it moves across the gap, from the outer lane to the inner one.
+   */
+  private drawTransfer(g: Phaser.GameObjects.Graphics, a: TransferArm, cx: number, cy: number, now: number): void {
+    const s = this.sim;
+    const pair = a.slot !== null ? gapLanes(s, a.lane) : null;
+    // Arrow pointing toward the inner lane (right in the tray).
+    const dir = pair ? Math.sign(laneOffset(s, pair[1]) - laneOffset(s, pair[0])) : 1;
+    g.lineStyle(2, COLOR.dim).lineBetween(cx - 14 * dir, cy, cx + 14 * dir, cy)
+      .lineBetween(cx + 14 * dir, cy, cx + 9 * dir, cy - 4).lineBetween(cx + 14 * dir, cy, cx + 9 * dir, cy + 4);
+    if (a.filter === null) g.fillStyle(COLOR.text, 0.8).fillCircle(cx, cy - 1, 3);
+    else g.fillStyle(TIER_COLORS[a.filter]).fillPoints(shapeAt(a.filter, cx, cy - 1, 9, 9), true);
+    if (!pair || a.slot === null) return;
+    const r = this.reach(spotKey(a.lane, a.slot), now);
+    if (!r.ev) return;
+    // The item flies from the outer lane to the inner one along an arc over the gap.
+    const x0 = laneCx(laneOffset(s, pair[0]));
+    const x1 = laneCx(laneOffset(s, pair[1]));
+    const x = x0 + (x1 - x0) * r.p;
+    const y = cy - Math.sin(Math.PI * r.p) * 12;
+    g.lineStyle(2, COLOR.dim, 0.8).lineBetween(cx, cy, x, y);
+    this.drawCarried(g, r.ev.tier, x, y, 0.8);
+  }
+
+  /**
+   * An Assembler (D3): its two inputs as pips (one per item loaded, lit), a plus, and the part it makes (bright when
+   * one waits). Its arms reach both lanes when it grabs, and the inner one when it sets a part down.
+   */
+  private drawAssembler(g: Phaser.GameObjects.Graphics, a: Assembler, cx: number, cy: number, now: number): void {
+    const s = this.sim;
+    const [lo, hi] = recipeInputs(a.recipe);
+    const left = cx - LAYOUT.machine.w / 2;
+    const pip = 7;
+    g.fillStyle(TIER_COLORS[lo], a.have[0] > 0 ? 1 : 0.25).fillPoints(shapeAt(lo, left + 8, cy - 1, pip, pip), true);
+    g.lineStyle(1.5, COLOR.dim).lineBetween(left + 15, cy - 1, left + 19, cy - 1).lineBetween(left + 17, cy - 3, left + 17, cy + 1);
+    g.fillStyle(TIER_COLORS[hi], a.have[1] > 0 ? 1 : 0.25).fillPoints(shapeAt(hi, left + 26, cy - 1, pip, pip), true);
+    const out = craftedTier(a.recipe);
+    g.fillStyle(TIER_COLORS[out], a.ready.length > 0 ? 1 : 0.35).fillPoints(shapeAt(out, left + 45, cy - 1, 11, 11), true);
+    if (a.busy) g.fillStyle(TIER_COLORS[out]).fillRect(left + 4, cy + LAYOUT.machine.h / 2 - 5, (LAYOUT.machine.w - 8) * Math.min(1, a.progress), 2);
+    if (a.slot === null) return;
+    const pair = gapLanes(s, a.lane);
+    if (!pair) return;
+    const r = this.reach(spotKey(a.lane, a.slot), now);
+    if (!r.ev) return;
+    const inner = laneCx(laneOffset(s, pair[1]));
+    const outer = laneCx(laneOffset(s, pair[0]));
+    if (r.ev.kind === 'out') {
+      const edge = inner > cx ? cx + LAYOUT.machine.w / 2 : left;
+      this.drawArm(g, edge, cy, inner, r.reach);
+    } else {
+      // A grab: the item came from whichever lane holds that input; draw it coming in from both sides' grippers.
+      const fromX = isGem(r.ev.tier) && r.ev.tier === lo ? outer : inner;
+      const edge = fromX > cx ? cx + LAYOUT.machine.w / 2 : left;
+      const tipX = this.drawArm(g, edge, cy, fromX, r.reach);
+      this.drawCarried(g, r.ev.tier, tipX, cy - 2, 1 - 0.4 * r.p);
+    }
   }
 
   /** Sound, pitch chain, sparks and squash for the merges since last frame. */
@@ -1206,27 +1053,27 @@ export class MainScene extends Phaser.Scene {
     let chains = 0;
     for (let e = 0; e < s.popEvents.length; e++) {
       const ev = s.popEvents[e];
+      const off = laneOffset(s, ev.lane);
       // Rush: chained sparks run from the last pop to this one (a few per frame).
-      if (this.rush && e > 0 && chains < s.settings.rush.maxChainsPerFrame) {
+      const prev = s.popEvents[e - 1];
+      if (this.rush && prev && prev.lane === ev.lane && chains < s.settings.rush.maxChainsPerFrame) {
         chains++;
-        this.chainSparks(s.popEvents[e - 1].slot, ev.slot, ev.tier);
+        this.chainSparks(off, prev.slot, ev.slot, ev.tier);
       }
       const realNow = performance.now();
       this.popChain = realNow - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain + 1;
       this.lastPopMs = realNow;
       const semis = Math.min(this.popChain * j.semitonesPerMerge, j.maxSemitones);
-      this.popStart[ev.slot] = now;
-      this.juice.popBurst(ev.slot, ev.tier);
-      if (this.popChain > 0 && !this.prefs.reduceMotion) this.juice.chainRing(ev.slot, ev.tier, this.popChain, now);
+      this.popStart.set(spotKey(ev.lane, ev.slot), now);
+      this.juice.popBurst(off, ev.slot, ev.tier);
+      if (this.popChain > 0 && !this.prefs.reduceMotion) this.juice.chainRing(off, ev.slot, ev.tier, this.popChain, now);
       const hz = j.popBaseHz * Math.pow(2, semis / 12);
       // At high game speed many merges land in one frame: only the last few make a sound.
-      const audible = s.popEvents.length - e <= j.maxSoundsPerFrame;
-      console.log(`pop: chain ${this.popChain}, +${semis} semitones, ${hz.toFixed(1)} Hz${audible ? '' : ' (muted, same frame)'}`);
-      if (audible) this.popSound(hz);
+      if (s.popEvents.length - e <= j.maxSoundsPerFrame) this.popSound(hz);
     }
     s.popEvents.length = 0;
-    // Smelters (M17): each finished batch squashes the box, throws sparks of the new tier from it and plays the
-    // pop sound on the same rising pitch chain as pops. Arm moves only start the arm animation.
+    // Smelters and Assemblers: each finished batch squashes the box, throws sparks of the new tier from it and plays
+    // the pop sound on the same rising pitch chain as pops. Arm moves only start the arm animation.
     const a = j.arm;
     for (let e = 0; e < s.smeltEvents.length; e++) {
       const ev = s.smeltEvents[e];
@@ -1234,21 +1081,16 @@ export class MainScene extends Phaser.Scene {
       this.popChain = realNow - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain + 1;
       this.lastPopMs = realNow;
       const semis = Math.min(this.popChain * j.semitonesPerMerge, j.maxSemitones);
-      this.smeltStart.set(ev.slot, now);
-      const cx = LAYOUT.smelter.x + LAYOUT.smelter.w / 2;
-      const cy = slotTop(ev.slot) + LAYOUT.slotH / 2;
+      this.smeltStart.set(spotKey(ev.lane, ev.slot), now);
       this.sparks.particleTint = TIER_COLORS[ev.tier];
-      this.sparks.emitParticleAt(cx, cy, a.sparks + (j.sparks[ev.tier] ?? 0));
+      this.sparks.emitParticleAt(machineCx(laneOffset(s, ev.lane)), slotCy(ev.slot), a.sparks + (j.sparks[ev.tier] ?? 0));
       const hz = j.popBaseHz * Math.pow(2, semis / 12);
       if (s.smeltEvents.length - e <= j.maxSoundsPerFrame) this.popSound(hz);
     }
     s.smeltEvents.length = 0;
-    for (const ev of s.armEvents) this.armStart.set(ev.slot, { at: now, kind: ev.kind, tier: ev.tier });
+    for (const ev of s.armEvents) this.armStart.set(spotKey(ev.lane, ev.slot), { at: now, kind: ev.kind, tier: ev.tier });
     s.armEvents.length = 0;
-    // Prism Charge bonuses and Vault sales (M14b). Reduce motion: no fountain.
-    for (const ev of s.chargeEvents) this.juice.chargeBurst(ev.slot);
-    s.chargeEvents.length = 0;
-    if (!this.prefs.reduceMotion) this.juice.sales(s.saleEvents, now);
+    if (!this.prefs.reduceMotion) this.juice.sales(s, s.saleEvents);
     s.saleEvents.length = 0;
   }
 
@@ -1271,75 +1113,19 @@ export class MainScene extends Phaser.Scene {
     }
   }
 
-  /** A short line of sparks between two pop slots. */
-  private chainSparks(from: number, to: number, tier: Tier): void {
+  /** A short line of sparks between two pop slots of one lane. */
+  private chainSparks(off: number, from: number, to: number, tier: Tier): void {
     const n = this.sim.settings.rush.chainSparks;
-    const x = LAYOUT.beltX + LAYOUT.beltW / 2;
-    const y0 = slotTop(from) + LAYOUT.slotH / 2;
-    const y1 = slotTop(to) + LAYOUT.slotH / 2;
+    const x = laneCx(off);
+    const y0 = slotCy(from);
+    const y1 = slotCy(to);
     this.sparks.particleTint = TIER_COLORS[tier];
     for (let k = 1; k <= n; k++) this.sparks.emitParticleAt(x, y0 + ((y1 - y0) * k) / (n + 1), 1);
   }
 
-  /**
-   * Diamond Moment (M11): the pop sound jumps +5 semitones; unless reduce motion is on, 1.2 s of visual slow
-   * motion (the sim keeps its speed) and an expanding light ring from the Vault.
-   */
-  private playMoments(): void {
-    const s = this.sim;
-    if (s.diamondMoments.length === 0) return;
-    const m = s.diamondMoments[s.diamondMoments.length - 1]; // several in one frame: one moment
-    s.diamondMoments.length = 0;
-    const j = s.settings.juice;
-    const dm = s.settings.diamondMoment;
-    const chain = performance.now() - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain;
-    const semis = Math.min(chain * j.semitonesPerMerge, j.maxSemitones) + dm.semitones;
-    const hz = j.popBaseHz * Math.pow(2, semis / 12);
-    const text = m.threshold !== null ? `${withCommas(m.threshold)} diamonds sold!` : 'First diamond!';
-    console.log(`diamond moment: ${text} (sold ${m.diamondsSold}), +${semis} semitones, ${hz.toFixed(1)} Hz, ` +
-      `${this.prefs.reduceMotion ? 'reduce motion: sound only' : 'slow motion + ring'}`);
-    this.popSound(hz);
-    if (!this.prefs.reduceMotion) this.moment = { start: performance.now(), text };
-  }
-
-  private endMoment(): void {
-    this.moment = null;
-    this.momentGfx.clear();
-    this.momentText.setVisible(false);
-    this.sparks.timeScale = 1;
-  }
-
-  /** Visual time scale now: slowMoScale through most of the moment, easing back to 1 at its end. */
+  /** Visual time scale now: a Drill part landing plays in slow motion (D1). */
   private visualScale(): number {
-    // D1: a Drill part landing plays in slow motion.
-    if (performance.now() < this.drillSlowUntil) return this.sim.settings.drill.look.slowMoScale;
-    if (!this.moment) return 1;
-    const dm = this.sim.settings.diamondMoment;
-    const p = (performance.now() - this.moment.start) / dm.slowMoMs;
-    if (p >= 1) return 1;
-    const ease = p < 0.7 ? 0 : (p - 0.7) / 0.3;
-    return dm.slowMoScale + (1 - dm.slowMoScale) * ease * ease;
-  }
-
-  private drawMoment(): void {
-    const g = this.momentGfx;
-    g.clear();
-    if (!this.moment) return;
-    const dm = this.sim.settings.diamondMoment;
-    const p = (performance.now() - this.moment.start) / dm.slowMoMs;
-    if (p >= 1) { this.endMoment(); return; }
-    const v = LAYOUT.vault;
-    const cx = v.x + v.w / 2;
-    const cy = v.y + v.h / 2;
-    const r = dm.ringRadius * (1 - Math.pow(1 - p, 3));
-    const a = 1 - p;
-    // A soft light ring: a wide faint band, then the bright edge.
-    g.fillStyle(COLOR.text, 0.12 * a).fillRect(-LAYOUT.width, -LAYOUT.height, LAYOUT.width * 3, LAYOUT.height * 3);
-    g.lineStyle(dm.ringWidth * 4, TIER_COLORS[4], 0.18 * a).strokeCircle(cx, cy, r);
-    g.lineStyle(dm.ringWidth * 2, TIER_COLORS[4], 0.4 * a).strokeCircle(cx, cy, r);
-    g.lineStyle(dm.ringWidth, COLOR.text, 0.9 * a).strokeCircle(cx, cy, r);
-    this.momentText.setText(this.moment.text).setVisible(true)
-      .setAlpha(Math.min(1, a * 2)).setScale(1 + 0.15 * (1 - Math.pow(1 - p, 2)));
+    return performance.now() < this.drillSlowUntil ? this.sim.settings.drill.look.slowMoScale : 1;
   }
 
   /** Top bar (D1): "Depth 1,234 m · Granite" and a thin bar for the current layer, in its colour. */
@@ -1351,7 +1137,6 @@ export class MainScene extends Phaser.Scene {
     this.layerText.setText(`${currentGeode(s).name.replace(/ Geode$/, '')} · ${layer.name}`).setColor(layerCss(layer.color));
     const g = this.depthBar;
     g.clear();
-    if (s.settings.legacy.goalCounter) return;
     g.fillStyle(COLOR.belt).fillRoundedRect(DEPTH.x, 25, DEPTH.w, 6, 3);
     const w = DEPTH.w * layerProgress(s);
     if (w > 1) g.fillStyle(layerColor(layer.color)).fillRoundedRect(DEPTH.x, 25, Math.max(6, w), 6, 3);
@@ -1415,7 +1200,7 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     // A card overlay pauses the game until a card is picked.
     const picking = this.updateCards();
-    const smelting = this.updateSmelt() || this.updateVeins();
+    const smelting = this.updateSmelt();
     // The Mac slept or the window stalled: pay the gap instead of dropping it.
     const now = Date.now();
     const gap = (now - this.lastWallMs) / 1000;
@@ -1425,33 +1210,26 @@ export class MainScene extends Phaser.Scene {
       console.log(`gap: ${formatDuration(gap)} → ${how}`);
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
-    if (this.stressFill && this.stressTiers) s.slots.forEach((t, i) => { if (t === null) s.slots[i] = (i % s.settings.tierValues.length) as Tier; });
-    else if (this.stressFill) fillEmpty(s);
+    if (this.stressFill && this.stressTiers) {
+      for (const l of s.lanes) l.slots.forEach((t, i) => { if (t === null) l.slots[i] = (i % TIER_NAMES.length) as Tier; });
+    } else if (this.stressFill) fillEmpty(s);
     const scale = this.visualScale();
     this.visualNow += deltaMs * scale;
     this.sparks.timeScale = scale;
     this.juice.settings = s.settings;
     this.juice.timeScale = scale;
     this.playPops();
-    this.playMoments();
-    this.drawMoment();
-    this.syncSmelters();
-    this.syncCompactors();
-    this.updateZoom();
+    this.syncMachines();
     this.draw();
     this.juice.draw(s, this.visualNow, this.prefs.reduceMotion);
 
     this.updateCoins();
-    this.goalTextObj.setText(goalText(s.diamondsSold, s.settings.goalDiamonds));
     this.updateDepth();
     this.drillUi.update(this.time.now);
 
     this.updateShop();
     this.updateHeap();
     this.updateProgress();
-    this.updateCharmLine();
-    this.nuggetUi?.update(this.time.now, this.prefs.reduceMotion);
-    this.ordersUi?.update(this.time.now, this.prefs.reduceMotion);
     this.guide.update(this.time.now, (step) => this.guideTarget(step), this.shopTab, picking || smelting || s.pendingOffline !== null,
       this.prefs.reduceMotion);
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
@@ -1463,10 +1241,11 @@ export class MainScene extends Phaser.Scene {
     this.panel?.update();
   }
 
-  /** Dev only: fill the belt with 6 miners, then log the 10 s FPS average and item count. */
+  /** Dev only: every lane bought with 6 miners, belts kept full, then log the 10 s FPS average and item count. */
   private runFpsTest(): void {
     const s = this.sim;
     s.coins = Number.MAX_SAFE_INTEGER;
+    while (buy(s, 'lanes', 1) > 0);
     while (buyMiner(s));
     s.coins = 0;
     this.stressFill = true;
@@ -1474,6 +1253,7 @@ export class MainScene extends Phaser.Scene {
     s.tierCap = s.settings.tierValues.length - 1;
     s.tierMerges.fill(s.settings.look.masteryThresholds[s.settings.look.masteryThresholds.length - 1]);
     this.stressTiers = true;
+    const items = () => s.lanes.reduce((n, l) => n + l.slots.filter((x) => x !== null).length, 0);
     const warmMs = 20000;
     const measureMs = s.settings.debug.fpsAverageSeconds * 1000;
     this.time.delayedCall(warmMs, () => {
@@ -1482,14 +1262,14 @@ export class MainScene extends Phaser.Scene {
       const t0 = performance.now();
       const onFrame = () => {
         frames++;
-        minItems = Math.min(minItems, s.slots.filter((x) => x !== null).length);
+        minItems = Math.min(minItems, items());
       };
       this.events.on('postupdate', onFrame);
       this.time.delayedCall(measureMs, () => {
         this.events.off('postupdate', onFrame);
         const secs = (performance.now() - t0) / 1000;
         console.log(`FPSTEST avgFps=${(frames / secs).toFixed(1)} seconds=${secs.toFixed(1)} minItems=${minItems} ` +
-          `bloom=${s.settings.look.bloom > 0 ? 'on' : 'off'} tiers=${new Set(s.slots).size}`);
+          `lanes=${s.lanes.length} bloom=${s.settings.look.bloom > 0 ? 'on' : 'off'}`);
       });
     });
   }
@@ -1499,77 +1279,87 @@ export class MainScene extends Phaser.Scene {
     return this.panel?.averageFps() ?? 0;
   }
 
-  /** Geode background (M12): redrawn only when the Smelt Down count changes (each one adds a ring). */
+  /** Geode background (M12): the rings, drawn once. */
   private drawGeode(): void {
+    if (this.ringsDrawn) return;
+    this.ringsDrawn = true;
     const s = this.sim;
-    if (this.ringsDrawn === s.smelts) return;
-    this.ringsDrawn = s.smelts;
     const g = this.bgGfx;
-    const r = s.settings.look.rings;
     g.clear();
     g.fillStyle(COLOR.background).fillRect(-LAYOUT.width, -LAYOUT.height, LAYOUT.width * 3, LAYOUT.height * 3);
-    for (const ring of geodeRings(s.settings, s.smelts, GEODE.x, GEODE.y)) {
+    for (const ring of geodeRings(s.settings, 0, GEODE.x, GEODE.y)) {
       g.fillStyle(ring.fill).fillPoints(ring.points, true);
-      if (ring.hue !== null) {
-        g.fillStyle(ring.hue, r.hueAlpha).fillPoints(ring.points, true);
-        g.lineStyle(2, ring.hue, 0.6).strokePoints(ring.points, true);
-      } else {
-        g.lineStyle(1, COLOR.rails, 0.35).strokePoints(ring.points, true);
-      }
+      g.lineStyle(1, COLOR.rails, 0.35).strokePoints(ring.points, true);
     }
-    console.log(`geode: ${s.smelts} Smelt Down ring${s.smelts === 1 ? '' : 's'}`);
   }
 
-  private draw(): void {
-    const g = this.gfx;
+  /** One belt: dark track, treads rolling down with the items, rails either side, its foot. */
+  private drawLane(g: Phaser.GameObjects.Graphics, k: number): void {
     const s = this.sim;
-    const n = s.slots.length;
-    g.clear();
-    this.drawGeode();
-
-    // Belt: dark track, slot lines, rails either side.
+    const n = s.settings.slotCount;
+    const off = laneOffset(s, k);
+    const bx0 = laneLeft(off);
+    const bx1 = bx0 + LAYOUT.beltW;
     const top = slotTop(0);
     const bottom = slotTop(n);
-    g.fillStyle(COLOR.belt);
-    g.fillRect(LAYOUT.beltX, top, LAYOUT.beltW, bottom - top);
-    // Tread marks that roll down with the items (one per slot, shifted by the part of a tick done).
+    g.fillStyle(COLOR.belt).fillRect(bx0, top, LAYOUT.beltW, bottom - top);
     const tread = Math.min(1, Math.max(0, s.acc)) * LAYOUT.slotH;
-    const bx0 = LAYOUT.beltX;
-    const bx1 = LAYOUT.beltX + LAYOUT.beltW;
     g.lineStyle(1, COLOR.rails, 0.55);
     for (let i = 0; i < n; i++) {
       const y = slotTop(i) + tread;
       g.lineBetween(bx0 + 3, y, bx0 + LAYOUT.beltW / 2, y + 4);
       g.lineBetween(bx1 - 3, y, bx1 - LAYOUT.beltW / 2, y + 4);
     }
-    // Rails with a highlight edge.
-    g.lineStyle(4, COLOR.rails);
+    g.lineStyle(4, k === 0 ? COLOR.rails : COLOR.belt);
     g.lineBetween(bx0 - 2, top, bx0 - 2, bottom);
     g.lineBetween(bx1 + 2, top, bx1 + 2, bottom);
-    g.lineStyle(1, COLOR.dim, 0.35);
+    g.lineStyle(1, k === 0 ? COLOR.dim : COLOR.rails, 0.5);
     g.lineBetween(bx0 - 3.5, top, bx0 - 3.5, bottom);
     g.lineBetween(bx1 + 0.5, top, bx1 + 0.5, bottom);
+    // Its foot: the main lane runs into the Drill (DrillUi draws the chute); a side lane ends in a coin grate,
+    // unless the Twin Intake carries it to the Drill.
+    const toDrill = k === 0 || (Math.abs(off) === 1 && sideIntakeOn(s));
+    if (!toDrill) {
+      g.fillStyle(COLOR.rails).fillRect(bx0 - 4, bottom, LAYOUT.beltW + 8, 8);
+      g.fillStyle(TIER_COLORS[2], 0.7);
+      for (let x = bx0 + 2; x < bx1 - 2; x += 6) g.fillRect(x, bottom + 2, 3, 4);
+    }
+    // Miners: a small pip on the left rail beside its slot, lit as its next drop gets ready.
+    const p = LAYOUT.minerPip;
+    for (const m of s.lanes[k].miners) {
+      const y = slotTop(m.slot) + 2;
+      const h = LAYOUT.slotH - 4;
+      const x = bx0 - 5 - p.w;
+      g.fillStyle(COLOR.belt).fillRect(x, y, p.w, h);
+      g.fillStyle(m.progress >= 1 ? COLOR.text : COLOR.dim, m.progress >= 1 ? 0.9 : 0.7).fillRect(x + 1, y + h - (h - 2) * Math.min(1, m.progress) - 1, p.w - 2, (h - 2) * Math.min(1, m.progress));
+      g.lineStyle(1, COLOR.rails).strokeRect(x, y, p.w, h);
+    }
+  }
 
-    // The Vault is gone (D1): the Drill's bay is drawn by DrillUi.
+  private draw(): void {
+    const g = this.gfx;
+    const s = this.sim;
+    const n = s.settings.slotCount;
+    g.clear();
+    this.drawGeode();
 
-    // Miners: body + progress bar; brighter when holding an item.
-    for (const m of s.miners) {
-      const y = slotTop(m.slot);
-      const holding = m.progress >= 1;
-      g.fillStyle(holding ? COLOR.rails : COLOR.belt);
-      g.fillRect(LAYOUT.miner.x, y, LAYOUT.miner.w, LAYOUT.slotH);
-      g.lineStyle(1, COLOR.rails).strokeRect(LAYOUT.miner.x, y, LAYOUT.miner.w, LAYOUT.slotH);
-      g.fillStyle(COLOR.dim);
-      g.fillRect(LAYOUT.miner.x + 4, y + LAYOUT.slotH - 6, (LAYOUT.miner.w - 8) * Math.min(1, m.progress), 3);
+    // Tray background (left column, under the Drill panel).
+    const tr = LAYOUT.tray;
+    g.fillStyle(COLOR.rings, 0.85).fillRect(tr.x - 8, tr.y - 8, tr.w + 16, tr.h);
+    g.lineStyle(1, COLOR.rails).strokeRect(tr.x - 8, tr.y - 8, tr.w + 16, tr.h);
+
+    // Ghost gaps: while dragging a machine, outline every spot it could go.
+    if (this.dragging) {
+      const d = this.dragging;
+      g.lineStyle(1, KIND_COLOR[d.kind], 0.35);
+      for (let k = 0; k < s.lanes.length; k++) {
+        const cx = machineCx(laneOffset(s, k));
+        if (!canPlace(s, d.kind, d.index, k, 0) && !canPlace(s, d.kind, d.index, k, 1)) continue;
+        g.strokeRect(cx - LAYOUT.machine.w / 2, slotTop(0), LAYOUT.machine.w, slotTop(n - 1) - slotTop(0));
+      }
     }
 
-    // Rocks (M13): lumps across the belt. Machines can't go here; items roll over them.
-    for (const slot of s.rocks) this.drawRock(g, LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(slot) + LAYOUT.slotH / 2, 1, slot);
-
-    // Tray background
-    const tr = LAYOUT.tray;
-    g.fillStyle(COLOR.rings, 0.85);
-    g.fillRect(tr.x, slotTop(0), tr.w, (s.compactors.length > 0 ? COMP_TRAY_Y + 100 : COMP_TRAY_Y - 10) - slotTop(0));
+    for (let k = 0; k < s.lanes.length; k++) this.drawLane(g, k);
 
     // Items, sliding from the slot above when they moved last tick; squash-and-pop after a merge.
     // Each tier has its own silhouette and a soft bloom that grows with the tier (M12).
@@ -1583,161 +1373,65 @@ export class MainScene extends Phaser.Scene {
     const now = this.visualNow;
     const frac = Math.min(1, Math.max(0, s.acc));
     const mastery = TIER_COLORS.map((_, t) => masteryLevel(s, t));
-    // Rush (M13): a glowing stream joins neighbouring gems down the belt.
-    if (this.rush) {
-      const r = s.settings.rush;
-      const cx = LAYOUT.beltX + LAYOUT.beltW / 2;
-      const yAt = (i: number) => slotTop(i) + LAYOUT.slotH / 2 + (s.moved[i] ? (frac - 1) * LAYOUT.slotH : 0);
-      for (let i = 0; i < n - 1; i++) {
-        const a = s.slots[i];
-        const b = s.slots[i + 1];
-        if (a === null || b === null) continue;
-        gg.lineStyle(r.streamWidth, TIER_COLORS[Math.max(a, b)], r.streamAlpha).lineBetween(cx, yAt(i), cx, yAt(i + 1));
-      }
-    }
     const outline = [COLOR.dim, COLOR.text, COLOR.accent];
-    for (let i = 0; i < n; i++) {
-      const t = s.slots[i];
-      if (t === null) continue;
-      const size = look.tierSizePx[Math.min(t, look.tierSizePx.length - 1)];
-      const offset = s.moved[i] ? (frac - 1) * LAYOUT.slotH : 0;
-      const age = (now - this.popStart[i]) / j.popMs;
-      const k = age >= 0 && age < 1 ? Math.sin(Math.PI * age) * (j.popScale - 1) : 0;
-      const w = size * (1 + k);
-      const h = size * (1 + k * 0.5);
-      const cx = LAYOUT.beltX + LAYOUT.beltW / 2;
-      const cy = slotTop(i) + LAYOUT.slotH / 2 + offset;
-      const color = TIER_COLORS[t];
-      const glow = look.glowPx[Math.min(t, look.glowPx.length - 1)];
-      if (bloom && glow > 0) {
-        for (let L = look.glowLayers; L >= 1; L--) {
-          const grow = (2 * glow * L) / look.glowLayers;
-          gg.fillStyle(color, look.glowAlpha).fillPoints(shapeAt(t, cx, cy, w + grow, h + grow), true);
+    s.lanes.forEach((lane, k) => {
+      const cx = laneCx(laneOffset(s, k));
+      // Rush (M13): a glowing stream joins neighbouring gems down the belt.
+      if (this.rush) {
+        const r = s.settings.rush;
+        const yAt = (i: number) => slotCy(i) + (lane.moved[i] ? (frac - 1) * LAYOUT.slotH : 0);
+        for (let i = 0; i < n - 1; i++) {
+          const a = lane.slots[i];
+          const b = lane.slots[i + 1];
+          if (a === null || b === null) continue;
+          gg.lineStyle(r.streamWidth, TIER_COLORS[Math.max(a, b)], r.streamAlpha).lineBetween(cx, yAt(i), cx, yAt(i + 1));
         }
       }
-      const pts = shapeAt(t, cx, cy, w, h);
-      ig.fillStyle(color).fillPoints(pts, true);
-      if (t === 0) ig.lineStyle(2, COLOR.background).strokePoints(pts, true); // iron: dark outline
-      if (t === 4) {
-        ig.lineStyle(1, COLOR.background, 0.45);
-        for (const [a, b] of DIAMOND_FACETS) ig.lineBetween(cx + a.x * w, cy + a.y * h, cx + b.x * w, cy + b.y * h);
+      for (let i = 0; i < n; i++) {
+        const t = lane.slots[i];
+        if (t === null) continue;
+        const size = look.tierSizePx[Math.min(t, look.tierSizePx.length - 1)];
+        const offset = lane.moved[i] ? (frac - 1) * LAYOUT.slotH : 0;
+        const age = (now - (this.popStart.get(spotKey(k, i)) ?? -Infinity)) / j.popMs;
+        const kk = age >= 0 && age < 1 ? Math.sin(Math.PI * age) * (j.popScale - 1) : 0;
+        const w = size * (1 + kk);
+        const h = size * (1 + kk * 0.5);
+        const cy = slotCy(i) + offset;
+        const color = TIER_COLORS[t];
+        const glow = look.glowPx[Math.min(t, look.glowPx.length - 1)];
+        if (bloom && glow > 0) {
+          for (let L = look.glowLayers; L >= 1; L--) {
+            const grow = (2 * glow * L) / look.glowLayers;
+            gg.fillStyle(color, look.glowAlpha).fillPoints(shapeAt(t, cx, cy, w + grow, h + grow), true);
+          }
+        }
+        const pts = shapeAt(t, cx, cy, w, h);
+        ig.fillStyle(color).fillPoints(pts, true);
+        if (t === 0 || !isGem(t)) ig.lineStyle(2, COLOR.background).strokePoints(pts, true); // iron and parts: dark outline
+        if (t === 4) {
+          ig.lineStyle(1, COLOR.background, 0.45);
+          for (const [a, b] of DIAMOND_FACETS) ig.lineBetween(cx + a.x * w, cy + a.y * h, cx + b.x * w, cy + b.y * h);
+        }
+        // Tier mastery: a new outline at 1K, 10K and 100K merges of this tier.
+        const lv = mastery[t] ?? 0;
+        if (lv > 0) {
+          const px = look.masteryOutlinePx[lv - 1];
+          ig.lineStyle(px, outline[lv - 1]).strokePoints(shapeAt(t, cx, cy, w + 2 + px * 2, h + 2 + px * 2), true);
+          if (lv >= 3) ig.lineStyle(1, COLOR.accent, 0.45).strokePoints(shapeAt(t, cx, cy, w + 10, h + 10), true);
+        }
       }
-      // Tier mastery: a new outline at 1K, 10K and 100K merges of this tier.
-      const lv = mastery[t];
-      if (lv > 0) {
-        const px = look.masteryOutlinePx[lv - 1];
-        ig.lineStyle(px, outline[lv - 1]).strokePoints(shapeAt(t, cx, cy, w + 2 + px * 2, h + 2 + px * 2), true);
-        if (lv >= 3) ig.lineStyle(1, COLOR.accent, 0.45).strokePoints(shapeAt(t, cx, cy, w + 10, h + 10), true);
-      }
-    }
+    });
 
-    // Smelters (M17): contents and arms, drawn where each box is now (tray, belt side or mid-drag).
+    // Machines: contents and arms, drawn where each box is now (tray, gap or mid-drag).
     this.smelterGfx.clear();
-    s.smelters.forEach((m, i) => {
-      const r = this.smelterObjs[i];
-      if (r) this.drawSmelter(this.smelterGfx, m, r.x, r.y, now);
-    });
-  }
-
-  /** A rock: an irregular lump a little wider than the belt, stable per slot. */
-  private drawRock(g: Phaser.GameObjects.Graphics, cx: number, cy: number, scale: number, seed: number): void {
-    const pts = [];
-    const k = 8;
-    for (let i = 0; i < k; i++) {
-      const a = (i / k) * Math.PI * 2;
-      const r = (0.8 + 0.25 * hash01(seed * 13 + i)) * scale;
-      pts.push({ x: cx + Math.cos(a) * 26 * r, y: cy + Math.sin(a) * 10 * r });
-    }
-    g.fillStyle(COLOR.rails).fillPoints(pts, true);
-    g.lineStyle(1.5, COLOR.dim, 0.8).strokePoints(pts, true);
-    g.fillStyle(COLOR.dim, 0.35).fillEllipse(cx - 6 * scale, cy - 3 * scale, 12 * scale, 4 * scale);
-  }
-
-  /** Vein choice (M13): after a Smelt Down, pick Rich, Wide or Strange. Each shows its rocks for this run. */
-  private createVeins(): void {
-    const cw = 240;
-    const ch = 330;
-    const gap = 24;
-    const y = (LAYOUT.height - ch) / 2 + 20;
-    const root = this.add.container(0, 0).setDepth(30).setVisible(false);
-    const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, COLOR.background, 0.85).setOrigin(0).setInteractive();
-    const title = this.add.text(LAYOUT.width / 2, y - 60, 'Pick a vein for the new run', { ...FONT, fontSize: '24px' }).setOrigin(0.5, 0);
-    root.add([dim, title]);
-    const previews: Phaser.GameObjects.Graphics[] = [];
-    const x0 = (LAYOUT.width - (VEIN_IDS.length * cw + (VEIN_IDS.length - 1) * gap)) / 2;
-    VEIN_IDS.forEach((id, i) => {
-      const x = x0 + i * (cw + gap);
-      const bg = this.add.rectangle(x, y, cw, ch, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.rails)
-        .setInteractive({ useHandCursor: true })
-        .on('pointerover', () => bg.setStrokeStyle(3, GLOW))
-        .on('pointerout', () => bg.setStrokeStyle(2, COLOR.rails))
-        .on('pointerdown', (p: Phaser.Input.Pointer) => {
-          if (!p.leftButtonDown()) return;
-          const cards = pickVein(this.sim, id as VeinId);
-          if (!cards) return;
-          bg.setStrokeStyle(2, COLOR.rails);
-          console.log(`vein: ${id}, rocks ${this.sim.rocks.join(', ') || 'none'}` +
-            (cards.length ? `, free cards ${cards.map((c) => CARD_TEXT[c].name).join(', ')}` : ''));
-          void this.save();
-        });
-      const name = this.add.text(x + cw / 2, y + 22, VEIN_TEXT[id as VeinId].name, { ...FONT, fontSize: '20px', color: TIER_CSS[2] }).setOrigin(0.5, 0);
-      const text = this.add.text(x + cw / 2, y + 62, VEIN_TEXT[id as VeinId].text(this.sim), {
-        ...FONT, fontSize: '15px', align: 'center', wordWrap: { width: cw - 32 },
-      }).setOrigin(0.5, 0);
-      text.setData('vein', id);
-      const g = this.add.graphics();
-      previews.push(g);
-      root.add([bg, name, text, g]);
-    });
-    this.veinUi = { root, previews };
-  }
-
-  /** Shows the vein overlay while a vein choice waits. Returns true while it is up (the game pauses). */
-  private updateVeins(): boolean {
-    const s = this.sim;
-    const show = s.veinPending && !this.smeltOpen;
-    if (show !== this.veinUi.root.visible) {
-      this.veinUi.root.setVisible(show);
-      if (show) this.drawVeinPreviews();
-    }
-    return show;
-  }
-
-  /** A small belt per vein with its rocks for this run (the run's rock seed is fixed, so it is exact). */
-  private drawVeinPreviews(): void {
-    const s = this.sim;
-    const cw = 240;
-    const gap = 24;
-    const ch = 330;
-    const y = (LAYOUT.height - ch) / 2 + 20 + 120;
-    const x0 = (LAYOUT.width - (VEIN_IDS.length * cw + (VEIN_IDS.length - 1) * gap)) / 2;
-    const slotH = 8;
-    VEIN_IDS.forEach((id, i) => {
-      const g = this.veinUi.previews[i];
-      g.clear();
-      const cx = x0 + i * (cw + gap) + cw / 2;
-      const rocks = new Set(veinRocks(s, id as VeinId));
-      g.fillStyle(COLOR.belt).fillRect(cx - 8, y, 16, slotH * s.slots.length);
-      g.lineStyle(1, COLOR.rails).strokeRect(cx - 8, y, 16, slotH * s.slots.length);
-      for (let k = 0; k < s.slots.length; k++) {
-        if (s.settings.minerSlots.includes(k)) g.fillStyle(COLOR.dim, 0.5).fillRect(cx - 22, y + k * slotH + 1, 10, slotH - 2);
-        if (rocks.has(k)) this.drawRock(g, cx, y + k * slotH + slotH / 2, 0.42, k);
-      }
-    });
-  }
-
-  /** Camera zoom (M12): the world zooms out a little with each Depth; the UI stays put. */
-  private updateZoom(): void {
-    const cam = this.cameras.main;
-    const target = depthZoom(this.sim.settings, this.sim.depth);
-    const z = this.prefs.reduceMotion || Math.abs(cam.zoom - target) < 0.001
-      ? target : cam.zoom + (target - cam.zoom) * this.sim.settings.look.zoomLerp;
-    if (z !== cam.zoom) cam.setZoom(z);
+    const mg = this.smelterGfx;
+    s.smelters.forEach((m, i) => { const o = this.machineObjs.smelter[i]; if (o) this.drawSmelter(mg, m, o.box.x, o.box.y, now); });
+    s.arms.forEach((a, i) => { const o = this.machineObjs.arm[i]; if (o) this.drawTransfer(mg, a, o.box.x, o.box.y, now); });
+    s.assemblers.forEach((a, i) => { const o = this.machineObjs.assembler[i]; if (o) this.drawAssembler(mg, a, o.box.x, o.box.y, now); });
   }
 
   /** The world point under a screen point (the world camera is zoomed). */
   private toWorld(x: number, y: number): { x: number; y: number } {
     const p = this.cameras.main.getWorldPoint(x, y);
     return { x: p.x, y: p.y };
-  }
-}
+  }}

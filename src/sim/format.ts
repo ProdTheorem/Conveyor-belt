@@ -24,8 +24,3 @@ export function formatNumber(x: number): string {
 export function withCommas(x: number): string {
   return Math.floor(x).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
-
-/** The goal counter (M7): "Diamonds 1,234 / 1,000,000". */
-export function goalText(diamondsSold: number, goal: number): string {
-  return `Diamonds ${withCommas(diamondsSold)} / ${withCommas(goal)}`;
-}

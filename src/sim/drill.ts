@@ -4,11 +4,12 @@
 // order: goes into the part hopper (if a part is being built and wants that tier), or is eaten (if the bit and
 // thrusters eat that tier and the burn timer is ready), or sells for coins as the Vault did.
 import type { SimState, Tier } from './sim';
+import { isGem } from './sim';
 
-export const PART_IDS = ['spiral', 'crusher', 'ember', 'scoop', 'piledriver'] as const;
+export const PART_IDS = ['spiral', 'crusher', 'ember', 'scoop', 'piledriver', 'twin'] as const;
 export type PartId = (typeof PART_IDS)[number];
-export type PartSlot = 'bit' | 'thrusters' | 'booster';
-export const PART_SLOTS: PartSlot[] = ['bit', 'thrusters', 'booster'];
+export type PartSlot = 'bit' | 'thrusters' | 'booster' | 'intake';
+export const PART_SLOTS: PartSlot[] = ['bit', 'thrusters', 'booster', 'intake'];
 
 export interface DrillState {
   /** D2: the geode being dug (index into drill.geodes). A Breakthrough moves to the next one. */
@@ -26,6 +27,8 @@ export interface DrillState {
   thrusters: PartId | null;
   /** D2: the booster (a slot the Frame gains at the first Breakthrough), or none. */
   booster: PartId | null;
+  /** D3: the intake (the Twin Intake lets the two lanes beside the main one feed the Drill), or none. */
+  intake: PartId | null;
   /** The part being built, or null. Cancelling keeps its hopper count. */
   building: PartId | null;
   /** Gems delivered toward each part (kept when a build is cancelled). */
@@ -35,6 +38,8 @@ export interface DrillState {
    * down to at most one tick below 0, so the average never runs over the burn rate.
    */
   burnTimer: number;
+  /** D3: the Twin Intake's own burn timer, for gems from the side lanes. */
+  burnTimer2: number;
 }
 
 /** Drill readouts (not saved, apart from the metres history that offline digging uses). */
@@ -76,9 +81,11 @@ export function createDrill(): DrillState {
     bit: 'spiral',
     thrusters: null,
     booster: null,
+    intake: null,
     building: null,
     hopper: emptyHopper(),
     burnTimer: 0,
+    burnTimer2: 0,
   };
 }
 
@@ -93,6 +100,9 @@ export function createDrillStats(): DrillStats {
 
 export const partSpec = (s: SimState, id: PartId) => s.settings.drill.parts[id];
 export const partSlot = (s: SimState, id: PartId) => partSpec(s, id).slot as PartSlot;
+
+/** D3: true when an equipped part (the Twin Intake) lets the lanes beside the main one feed the Drill. */
+export const sideIntakeOn = (s: SimState) => equipped(s).some((id) => partSpec(s, id).sideIntake > 0);
 
 /** The test panel can switch the Drill off: then everything sells, as the Vault did. */
 export const drillOn = (s: SimState) => s.settings.drill.enabled;
@@ -138,7 +148,7 @@ export function layerProgress(s: SimState): number {
 /** Equipped parts: the bit, then the thrusters and the booster if any. */
 export function equipped(s: SimState): PartId[] {
   const d = s.drill;
-  return [d.bit, d.thrusters, d.booster].filter((id): id is PartId => id !== null);
+  return [d.bit, d.thrusters, d.booster, d.intake].filter((id): id is PartId => id !== null);
 }
 
 /** Tiers below the parts' minimum that a part (the Scrap Scoop) still lets the Drill eat. */
@@ -164,7 +174,7 @@ export function minEdibleTier(s: SimState): Tier {
 
 /** True when the equipped bit and thrusters eat this tier (whatever the burn timer says). */
 export function canEat(s: SimState, tier: Tier): boolean {
-  return tier >= edibleFrom(s);
+  return isGem(tier) && tier >= edibleFrom(s);
 }
 
 /** Lowest tier the Drill eats at all, a booster's reach included (for the readout). */
@@ -205,7 +215,7 @@ function checkBreak(s: SimState): void {
  * An item left slot 23 and reached the Drill. Returns 'hopper' or 'eat' when the Drill took it, or null when it
  * should sell (the caller sells it, exactly as the Vault did).
  */
-export function drillTake(s: SimState, tier: Tier): 'hopper' | 'eat' | null {
+export function drillTake(s: SimState, tier: Tier, intake: 0 | 1 = 0): 'hopper' | 'eat' | null {
   if (!drillOn(s)) return null;
   const d = s.drill;
   // 1. Part hopper.
@@ -223,13 +233,15 @@ export function drillTake(s: SimState, tier: Tier): 'hopper' | 'eat' | null {
   if (geodeFloor(s) || !canEat(s, tier)) return null;
   const st = s.drillStats;
   st.edibleBucket++;
-  if (d.burnTimer > 0) {
+  // D3: the main lane uses the burn timer; the side lanes (Twin Intake) use a second one of their own.
+  const timer = intake === 0 ? 'burnTimer' : 'burnTimer2';
+  if (d[timer] > 0) {
     st.maxedBucket++;
     return null;
   }
   const m = metresFor(s, tier);
   d.depth += m;
-  d.burnTimer += 1 / burnRate(s);
+  d[timer] += 1 / burnRate(s);
   st.metresBucket += m;
   st.eatenBucket++;
   push(s, { kind: 'eat', tier, metres: m });
@@ -244,6 +256,7 @@ export function drillTick(s: SimState, dt: number): void {
   st.tickBucket++;
   if (s.drill.burnTimer <= 0) st.starvedBucket++;
   s.drill.burnTimer = Math.max(s.drill.burnTimer - dt, -dt);
+  s.drill.burnTimer2 = Math.max(s.drill.burnTimer2 - dt, -dt);
 }
 
 /** Each whole game second: rolls the buckets into the readout windows and the offline metres history. */
@@ -334,14 +347,16 @@ export function equipPart(s: SimState, id: PartId): boolean {
   const slot = partSlot(s, id);
   if (slot === 'bit') s.drill.bit = id;
   else if (slot === 'thrusters') s.drill.thrusters = id;
+  else if (slot === 'intake') s.drill.intake = id;
   else s.drill.booster = id;
   return true;
 }
 
-/** Takes the thrusters or the booster off (the bit always stays). */
+/** Takes the thrusters, the booster or the intake off (the bit always stays). */
 export function unequip(s: SimState, slot: PartSlot): void {
   if (slot === 'thrusters') s.drill.thrusters = null;
   if (slot === 'booster') s.drill.booster = null;
+  if (slot === 'intake') s.drill.intake = null;
 }
 
 function completePart(s: SimState, id: PartId): void {

@@ -156,6 +156,7 @@ Splitter, placement preview, factory card, Steam, phone, achievements, music, st
 - M17 (Dec 7): pads are gone. Arms grab items off the belt into smelters (3 of a tier make 1 of the next), so items never stop on the belt. See SPEC_PHASE2.md M17.
 - Great Drill (Dec 7): the end goal is the Great Drill, not 1M diamonds. The Drill digs only from delivered gems, its parts are paid with delivered gems, coins only buy factory things, parts swap freely, and prestige becomes the Breakthrough (factory resets, Drill kept). Charms, Seals, Orders, Nugget, Compactor, rocks, Prism/Starstone and Smelt Down are hidden in D1 and removed later. See SPEC_DRILL.md.
 - D1 (Dec 7): the Great Drill replaces the Vault (SPEC_DRILL.md). Burn rate lowered to 0.2/s, Ember 0.4/s, so the Drill doesn't eat every gem. Old tests live in `tests/legacy/` (not run); `npm test` runs the core suite. The Deep Drill upgrade shows as "Sharper Picks".
+- D3 (Dec 7): lanes (SPEC_DRILL.md D3). Only the main lane feeds the Drill until the Twin Intake; the Miners row adds a miner to every lane; the hidden legacy systems are deleted (save v15).
 - Supply cap (Dec 2): all miners together drop at most `minerSupplyCap` (0.8, tuned to 0.5 in M10) × belt speed. Miner speed maxes out at the cap until belt speed rises. This keeps pads in a row from jamming a flooded belt.
 
 ## Workflow

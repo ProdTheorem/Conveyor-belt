@@ -11,9 +11,10 @@ const G = 2;
 
 /** One item reaches the Drill on the next tick. Returns what happened to it. */
 function deliver(s: SimState, tier: Tier): 'eat' | 'sell' | 'hopper' {
-  s.slots.fill(null);
-  s.miners = [];
-  s.slots[s.slots.length - 1] = tier;
+  const lane = s.lanes[0];
+  lane.slots.fill(null);
+  lane.miners = [];
+  lane.slots[lane.slots.length - 1] = tier;
   const sold = s.itemsSold;
   const depth = s.drill.depth;
   const hopper = Object.values(s.drill.hopper).reduce((a, b) => a + b, 0);
@@ -53,7 +54,7 @@ describe('D1 the Drill', () => {
 
   it('with no items reaching the Drill for 10 game minutes, depth does not change', () => {
     const s = createState(drillSettings(), 1);
-    s.miners = [];
+    s.lanes[0].miners = [];
     s.drill.depth = 42;
     while (s.time < 600) tick(s);
     expect(s.drill.depth).toBe(42);
@@ -68,7 +69,7 @@ describe('D1 the Drill', () => {
       let arrived = 0;
       const sold = s.itemsSold;
       while (s.time < 60) {
-        s.slots.fill(C);
+        s.lanes[0].slots.fill(C);
         s.drillEvents.length = 0;
         tick(s);
         arrived++;
