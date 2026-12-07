@@ -1,9 +1,10 @@
 import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
-  SimState, createState, advance, coinsPerSecond, placePad, removePad, canPlacePad, padHoldTicks, minersBlocked,
+  SimState, createState, advance, coinsPerSecond, placeSmelter, removeSmelter, canPlaceSmelter, minersBlocked,
   fillEmpty, TIER_NAMES, beltCap, canPlaceCompactor, placeCompactor, removeCompactor, cycleCompactorTier, compactorNeed,
-  compactorOutput, masteryLevel, Tier, cyclePadFilter, VEIN_IDS, VeinId, CHARM_IDS, cycleCharm, canSwapCharms,
+  compactorOutput, masteryLevel, Tier, cycleSmelterTier, smelterOutput, VEIN_IDS, VeinId, CHARM_IDS, cycleCharm, canSwapCharms,
+  Smelter,
 } from '../sim/sim';
 import { CHARM_TEXT, charmSlotOpensAt } from '../sim/charms';
 import { GuideStep, startNewGame } from '../sim/guide';
@@ -27,10 +28,13 @@ import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, 
 import { SEAL_UPGRADES, SealUpgradeId, buySeal, canBuySeal, describeSeal, sealCost, sealLevel, sealMaxLevel, sealMaxed, setAutoReroll } from '../sim/seals';
 import { OrdersUi } from './ordersUi';
 
-const PAD_COLOR = COLOR.accent;
+const SMELTER_COLOR = COLOR.accent;
+/** Furnace glow while a batch smelts. */
+const FURNACE = TIER_COLORS[1];
 const COMP_COLOR = COLOR.dim;
-/** Tray y where the Compactor section starts (below 8 pads). */
-const COMP_TRAY_Y = 360;
+/** Tray rows: smelters from y 120, one every TRAY_STEP px; the Compactor section starts at COMP_TRAY_Y (below 12). */
+const TRAY_STEP = 26;
+const COMP_TRAY_Y = 440;
 const FONT = { fontFamily: FONT_TEXT, color: CSS.text };
 /** Numbers use JetBrains Mono (M12). */
 const NUM = { fontFamily: FONT_NUM, color: CSS.text };
@@ -86,6 +90,8 @@ export class MainScene extends Phaser.Scene {
   sim!: SimState;
   private gfx!: Phaser.GameObjects.Graphics;
   private itemGfx!: Phaser.GameObjects.Graphics;
+  /** Smelter contents and arms (M17), above the smelter boxes. */
+  private smelterGfx!: Phaser.GameObjects.Graphics;
   /** Gem bloom, drawn additively under the gems. */
   private glowGfx!: Phaser.GameObjects.Graphics;
   /** Geode rings, and the Smelt Down count they were drawn for. */
@@ -96,8 +102,11 @@ export class MainScene extends Phaser.Scene {
   /** Objects drawn by the world camera; everything else is UI. */
   private worldObjs = new Set<Phaser.GameObjects.GameObject>();
   private trayText!: Phaser.GameObjects.Text;
-  /** One rectangle per owned pad, same index as sim.pads. */
-  private padObjs: Phaser.GameObjects.Rectangle[] = [];
+  /** One box per owned smelter, same index as sim.smelters (M17). Its contents and arm are drawn in draw(). */
+  private smelterObjs: Phaser.GameObjects.Rectangle[] = [];
+  /** Real-time ms (visual clock) of each slot's last arm move and its kind; and of each slot's last finished smelt. */
+  private armStart = new Map<number, { at: number; kind: 'in' | 'out'; tier: Tier }>();
+  private smeltStart = new Map<number, number>();
   private dragging: { index: number; origin: number | null } | null = null;
   /** One box + label per owned Compactor, same index as sim.compactors. */
   private compObjs: { box: Phaser.GameObjects.Rectangle; label: Phaser.GameObjects.Text; dragged: boolean }[] = [];
@@ -173,8 +182,8 @@ export class MainScene extends Phaser.Scene {
   /** Rush mode (M13): real-time ms of recent pops, and whether the rush look is on now. */
   private popTimes: number[] = [];
   private rush = false;
-  /** Pads clicked (not dragged): a click cycles the tier filter. */
-  private padDragged: boolean[] = [];
+  /** Smelters clicked (not dragged): a click cycles the recipe. */
+  private smelterDragged: boolean[] = [];
 
   constructor() {
     super('main');
@@ -185,7 +194,7 @@ export class MainScene extends Phaser.Scene {
     this.prefs = defaultPrefs(this.sim.settings);
     this.saving = !new URLSearchParams(location.search).has('fpstest');
     if (this.saving) this.loadSave();
-    // M15: a new save starts with the free pad on the belt and the guide on step 1.
+    // M15: a new save starts with the free smelter beside the belt and the guide on step 1.
     if (!this.loadedSave && this.saving) startNewGame(this.sim);
     // A new game follows the OS reduce-motion setting; a save keeps the player's choice.
     if (!this.loadedSave) this.prefs.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -193,6 +202,7 @@ export class MainScene extends Phaser.Scene {
     this.gfx = this.world(this.add.graphics());
     this.glowGfx = this.world(this.add.graphics().setDepth(3).setBlendMode(Phaser.BlendModes.ADD));
     this.itemGfx = this.world(this.add.graphics().setDepth(3));
+    this.smelterGfx = this.world(this.add.graphics().setDepth(6));
     this.popStart = new Array(this.sim.slots.length).fill(-Infinity);
     this.input.mouse!.disableContextMenu();
     this.input.dragDistanceThreshold = 3;
@@ -214,9 +224,9 @@ export class MainScene extends Phaser.Scene {
     }).setDepth(4));
     this.juice = new Juice(this, (o) => this.world(o), this.sim.settings);
 
-    // Pad tray
+    // Smelter tray
     const t = LAYOUT.tray;
-    this.world(this.add.text(t.x + t.w / 2, 72, 'PADS', { ...FONT, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0));
+    this.world(this.add.text(t.x + t.w / 2, 72, 'SMELTERS', { ...FONT, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0));
     this.trayText = this.world(this.add.text(t.x + t.w / 2, 90, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(0.5, 0));
     this.compTitle = this.world(this.add.text(t.x + t.w / 2, COMP_TRAY_Y, 'COMPACTOR', { ...FONT, fontSize: '12px', color: CSS.dim })
       .setOrigin(0.5, 0).setVisible(false));
@@ -403,8 +413,8 @@ export class MainScene extends Phaser.Scene {
     this.sealNote = this.add.text(x0, swY + 36, '', { ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w } });
 
     this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
-    this.helpText = this.add.text(x0, 430, 'Drag pads and Compactors from the tray onto the belt (not onto rocks). Right-click one to put it back. ' +
-      'Click a pad to set which tier it holds; click a Compactor to change its tier.', {
+    this.helpText = this.add.text(x0, 430, 'Drag smelters beside the belt and Compactors onto it (not at rocks). Right-click one to put it back. ' +
+      'Click a smelter to change what it smelts; click a Compactor to change its tier.', {
       ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
     // Crystal Charms (M15): what each slot holds. Swaps happen on the card overlay.
@@ -436,16 +446,17 @@ export class MainScene extends Phaser.Scene {
     };
     const inShop = (t: ShopTab, id: UpgradeId) => (this.shopTab === t ? row(id) : tab(t));
     switch (step) {
-      case 'pop': {
-        const pad = s.pads.find((p) => p.slot !== null);
-        if (!pad) return null;
-        return { x: LAYOUT.beltX - 8, y: slotTop(pad.slot! - 2), w: LAYOUT.beltW + 16, h: LAYOUT.slotH * 3 };
+      case 'smelt': {
+        const m = s.smelters.find((x) => x.slot !== null);
+        if (!m) return null;
+        return { x: LAYOUT.beltX - 8, y: slotTop(m.slot!) - 4, w: LAYOUT.smelter.x + LAYOUT.smelter.w + 8 - LAYOUT.beltX, h: LAYOUT.slotH + 8 };
       }
-      case 'pad': {
-        const k = s.pads.findIndex((p) => p.slot === null);
-        if (k < 0) return inShop('Machines', 'pads');
+      case 'smelter': {
+        const k = s.smelters.findIndex((x) => x.slot === null);
+        if (k < 0) return inShop('Machines', 'smelters');
         const t = LAYOUT.tray;
-        return { x: t.x + (t.w - LAYOUT.pad.w) / 2, y: 120 - LAYOUT.pad.h / 2, w: LAYOUT.pad.w, h: LAYOUT.pad.h };
+        const sm = LAYOUT.smelter;
+        return { x: t.x + (t.w - sm.w) / 2, y: 120 - sm.h / 2, w: sm.w, h: sm.h };
       }
       case 'miner': return inShop('Miners', 'miners');
       case 'belt': return inShop('Belt', 'beltSpeed');
@@ -806,13 +817,13 @@ export class MainScene extends Phaser.Scene {
     // Blueprint: "Restore last layout", just above the Smelt Down button, after a Smelt Down.
     const bh = 46;
     const bpBox = this.add.container(x0, LAYOUT.height - h - 16 - bh - 10).setVisible(false);
-    const bpBg = this.add.rectangle(0, 0, w, bh, COLOR.rings).setOrigin(0).setStrokeStyle(2, PAD_COLOR)
+    const bpBg = this.add.rectangle(0, 0, w, bh, COLOR.rings).setOrigin(0).setStrokeStyle(2, SMELTER_COLOR)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
         const placed = restoreBlueprint(this.sim);
         if (placed.length === 0) return;
-        console.log(`blueprint: restored pads on slots ${placed.join(', ')}`);
+        console.log(`blueprint: restored smelters on slots ${placed.join(', ')}`);
         void this.save();
       });
     const bpText = this.add.text(w / 2, bh / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
@@ -841,7 +852,7 @@ export class MainScene extends Phaser.Scene {
     const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Smelt Down', TIER_COLORS[1], () => {
       this.smeltOpen = false;
       if (!smeltDown(this.sim)) return;
-      this.replaceSim(this.sim); // rebuild pad and Compactor objects for the reset machines
+      this.replaceSim(this.sim); // rebuild smelter and Compactor objects for the reset machines
       const s = this.sim;
       console.log(`smelt down: Cores ${s.cores}, Depth ${s.depth}, belt cap ${beltCap(s)}, diamonds sold ${s.diamondsSold}`);
       void this.save();
@@ -864,21 +875,21 @@ export class MainScene extends Phaser.Scene {
     const missing = blueprintMissing(s);
     this.blueprintBtn.box.setVisible(missing.length > 0);
     if (missing.length > 0) {
-      const free = s.pads.filter((p) => p.slot === null).length;
+      const free = s.smelters.filter((m) => m.slot === null).length;
       const buyN = Math.max(0, missing.length - free);
-      const cost = buyN > 0 ? quote(s, 'pads', 1).cost : 0;
-      this.blueprintBtn.text.setText(`Restore last layout\n${missing.length} pad${missing.length > 1 ? 's' : ''}` +
-        (buyN > 0 ? `, next pad ${formatNumber(cost)}` : ''));
-      this.blueprintBtn.box.setAlpha(free > 0 || (buyN > 0 && s.coins >= cost && !isMaxed(s, 'pads')) ? 1 : 0.4);
+      const cost = buyN > 0 ? quote(s, 'smelters', 1).cost : 0;
+      this.blueprintBtn.text.setText(`Restore last layout\n${missing.length} smelter${missing.length > 1 ? 's' : ''}` +
+        (buyN > 0 ? `, next smelter ${formatNumber(cost)}` : ''));
+      this.blueprintBtn.box.setAlpha(free > 0 || (buyN > 0 && s.coins >= cost && !isMaxed(s, 'smelters')) ? 1 : 0.4);
     }
     this.smeltUi.root.setVisible(this.smeltOpen);
     if (!this.smeltOpen) return false;
     const p = smeltPreview(s);
     const arrow = (a: number, b: number) => (a === b ? `${a} (max)` : `${a} → ${b}`);
     this.smeltUi.body.setText([
-      'Resets: coins, upgrades, pads, Compactors, cards.',
+      'Resets: coins, upgrades, smelters, Compactors, cards.',
       `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}), Factory Lv ${factoryLevel(s)},`,
-      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your pad layout, charms,`,
+      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your smelter layout, charms,`,
       `        Seals (${formatNumber(s.seals)}) and Seal upgrades.`,
       '',
       'Rewards:',
@@ -901,12 +912,14 @@ export class MainScene extends Phaser.Scene {
     g.fillStyle(TIER_COLORS[2]).fillRect(PROG.x, 28, PROG.w * p.frac, 10);
   }
 
-  /** Test panel: swap in a loaded snapshot. Pad objects are rebuilt to match its pads. */
+  /** Test panel: swap in a loaded snapshot. Smelter objects are rebuilt to match its smelters. */
   replaceSim(next: SimState): void {
-    for (const r of this.padObjs) r.destroy();
-    this.padObjs = [];
-    this.padDragged = [];
+    for (const r of this.smelterObjs) r.destroy();
+    this.smelterObjs = [];
+    this.smelterDragged = [];
     this.dragging = null;
+    this.armStart.clear();
+    this.smeltStart.clear();
     for (const o of this.compObjs) { o.box.destroy(); o.label.destroy(); }
     this.compObjs = [];
     this.compDragging = null;
@@ -931,27 +944,31 @@ export class MainScene extends Phaser.Scene {
     });
   }
 
-  private makePadObj(index: number): Phaser.GameObjects.Rectangle {
-    const r = this.world(this.add.rectangle(0, 0, LAYOUT.pad.w, LAYOUT.pad.h, PAD_COLOR, 0.18)
-      .setStrokeStyle(2, PAD_COLOR).setDepth(2)
+  private makeSmelterObj(index: number): Phaser.GameObjects.Rectangle {
+    const sm = LAYOUT.smelter;
+    const r = this.world(this.add.rectangle(0, 0, sm.w, sm.h, SMELTER_COLOR, 0.14)
+      .setStrokeStyle(2, SMELTER_COLOR).setDepth(2)
       .setInteractive({ useHandCursor: true, draggable: true }));
     r.on('pointerdown', (p: Phaser.Input.Pointer) => {
-      this.padDragged[index] = false;
-      if (p.rightButtonDown() && this.sim.pads[index].slot !== null) removePad(this.sim, index);
+      this.smelterDragged[index] = false;
+      if (p.rightButtonDown() && this.sim.smelters[index].slot !== null) {
+        removeSmelter(this.sim, index);
+        void this.save();
+      }
     });
-    // A click (no drag) cycles the tier filter: any, iron, copper, ... (M13).
+    // A click (no drag) cycles the recipe: iron, copper, ... up to the tier below the cap.
     r.on('pointerup', (p: Phaser.Input.Pointer) => {
-      if (p.button !== 0 || this.padDragged[index]) return;
-      if (!cyclePadFilter(this.sim, index)) return;
-      const f = this.sim.pads[index].filter;
-      console.log(`pad ${index}: holds ${f === null ? 'any tier' : `${TIER_NAMES[f]} only`}`);
+      if (p.button !== 0 || this.smelterDragged[index]) return;
+      if (!cycleSmelterTier(this.sim, index)) return;
+      const t = this.sim.smelters[index].tier;
+      console.log(`smelter ${index}: ${this.sim.settings.smelter.batch} ${TIER_NAMES[t]} → 1 ${TIER_NAMES[smelterOutput(t)]}`);
       void this.save();
     });
     r.on('dragstart', (p: Phaser.Input.Pointer) => {
       if (p.rightButtonDown()) return;
-      this.padDragged[index] = true;
-      const origin = this.sim.pads[index].slot;
-      removePad(this.sim, index); // dragging a pad away releases its item
+      this.smelterDragged[index] = true;
+      const origin = this.sim.smelters[index].slot;
+      removeSmelter(this.sim, index);
       this.dragging = { index, origin };
       r.setDepth(5);
     });
@@ -966,41 +983,97 @@ export class MainScene extends Phaser.Scene {
       const wp = this.toWorld(p.x, p.y);
       const slot = this.slotUnder(wp.x, wp.y);
       const t = LAYOUT.tray;
-      if (slot !== null && canPlacePad(this.sim, index, slot)) placePad(this.sim, index, slot);
-      else if (wp.x >= t.x && wp.x <= t.x + t.w) return; // dropped in the tray: stays there
-      else if (origin !== null) placePad(this.sim, index, origin); // invalid drop: snap back
+      if (slot !== null && canPlaceSmelter(this.sim, index, slot)) placeSmelter(this.sim, index, slot);
+      else if (wp.x >= t.x && wp.x <= t.x + t.w) { void this.save(); return; } // dropped in the tray: stays there
+      else if (origin !== null) placeSmelter(this.sim, index, origin); // invalid drop: snap back
+      void this.save();
     });
     return r;
   }
 
-  /** The belt slot under a point (with some slack either side of the belt), or null. */
+  /** The belt slot under a point: on the belt (with some slack) or in the smelter column right of it; else null. */
   private slotUnder(x: number, y: number): number | null {
     const slack = 24;
-    if (x < LAYOUT.beltX - slack || x > LAYOUT.beltX + LAYOUT.beltW + slack) return null;
+    if (x < LAYOUT.beltX - slack || x > LAYOUT.smelter.x + LAYOUT.smelter.w) return null;
     const i = Math.floor((y - LAYOUT.slotY0) / LAYOUT.slotH);
     return i >= 0 && i < this.sim.slots.length ? i : null;
   }
 
-  private syncPads(): void {
+  private syncSmelters(): void {
     const s = this.sim;
-    while (this.padObjs.length < s.pads.length) this.padObjs.push(this.makePadObj(this.padObjs.length));
-    while (this.padObjs.length > s.pads.length) this.padObjs.pop()!.destroy();
+    while (this.smelterObjs.length < s.smelters.length) this.smelterObjs.push(this.makeSmelterObj(this.smelterObjs.length));
+    while (this.smelterObjs.length > s.smelters.length) this.smelterObjs.pop()!.destroy();
     const t = LAYOUT.tray;
+    const sm = LAYOUT.smelter;
     let k = 0;
-    s.pads.forEach((pad, i) => {
-      const r = this.padObjs[i];
-      // A filtered pad wears its tier's colour.
-      const c = pad.filter === null ? PAD_COLOR : TIER_COLORS[pad.filter];
-      r.setStrokeStyle(pad.filter === null ? 2 : 3, c).setFillStyle(c, pad.filter === null ? 0.18 : 0.3);
+    s.smelters.forEach((m, i) => {
+      const r = this.smelterObjs[i];
+      // A busy furnace glows; a smelter whose output tier isn't unlocked yet is dimmed.
+      const idle = smelterOutput(m.tier) > s.tierCap;
+      const glow = m.busy ? 0.25 + 0.15 * Math.sin(this.visualNow / 90) : 0.14;
+      r.setFillStyle(m.busy ? FURNACE : SMELTER_COLOR, glow).setStrokeStyle(2, m.busy ? FURNACE : SMELTER_COLOR)
+        .setAlpha(idle ? 0.5 : 1);
       if (this.dragging?.index === i) return;
-      if (pad.slot !== null) r.setPosition(LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(pad.slot) + LAYOUT.slotH / 2);
-      else r.setPosition(t.x + t.w / 2, 120 + k++ * (LAYOUT.pad.h + 8));
+      if (m.slot !== null) r.setPosition(sm.x + sm.w / 2, slotTop(m.slot) + LAYOUT.slotH / 2);
+      else r.setPosition(t.x + t.w / 2, 120 + k++ * TRAY_STEP);
     });
     this.trayText.setText(`${k} in tray`);
   }
 
+  /**
+   * A smelter's contents, drawn over its box at (cx, cy): its bin as `batch` pips of the recipe tier (filled for each
+   * item loaded), an arrow, the tier it makes (bright when a finished item waits), and the furnace progress under it.
+   * Placed smelters also get their arm (M17): from the box's left edge to the belt, reaching out on each grab or
+   * set-down and folding back over juice.arm.ms.
+   */
+  private drawSmelter(g: Phaser.GameObjects.Graphics, m: Smelter, cx: number, cy: number, now: number): void {
+    const st = this.sim.settings;
+    const a = st.juice.arm;
+    const sm = LAYOUT.smelter;
+    const t0 = this.smeltStart.get(m.slot ?? -1);
+    const age = t0 === undefined ? 1 : (now - t0) / a.squashMs;
+    const k = age >= 0 && age < 1 ? 1 + Math.sin(Math.PI * age) * (a.squash - 1) : 1;
+    const left = cx - sm.w / 2;
+    const n = st.smelter.batch;
+    for (let i = 0; i < n; i++) {
+      const px = left + 10 + i * (a.pip + 3);
+      g.fillStyle(TIER_COLORS[m.tier], i < m.bin ? 1 : 0.22).fillPoints(shapeAt(m.tier, px, cy - 1, a.pip, a.pip), true);
+    }
+    const ax = left + 12 + n * (a.pip + 3);
+    g.lineStyle(1.5, COLOR.dim).lineBetween(ax - 4, cy - 4, ax, cy - 1).lineBetween(ax, cy - 1, ax - 4, cy + 2);
+    const out = m.ready[0] ?? smelterOutput(m.tier);
+    if (out < TIER_COLORS.length) {
+      const ox = ax + 12 + a.out / 2;
+      g.fillStyle(TIER_COLORS[out], m.ready.length > 0 ? 1 : 0.35).fillPoints(shapeAt(out, ox, cy - 1, a.out * k, a.out * k), true);
+      // More than one finished item waiting: small dots under it.
+      for (let i = 1; i < m.ready.length; i++) g.fillStyle(TIER_COLORS[m.ready[i]]).fillCircle(ox + 8 + i * 4, cy + 5, 1.5);
+    }
+    if (m.busy) g.fillStyle(FURNACE).fillRect(left + 4, cy + sm.h / 2 - 5, (sm.w - 8) * Math.min(1, m.progress), 2);
+    if (m.slot === null) return;
+
+    // The arm: shoulder at the box's left edge, gripper over the belt centre at full reach.
+    const sx = left;
+    const bx = LAYOUT.beltX + LAYOUT.beltW / 2;
+    const ev = this.armStart.get(m.slot);
+    const p = ev ? (now - ev.at) / a.ms : 1;
+    // A grab starts at full reach and folds back; a set-down reaches out and back.
+    const reach = ev && p >= 0 && p < 1 ? (ev.kind === 'in' ? 1 - p : Math.sin(Math.PI * p)) : 0;
+    const rest = sx - 10;
+    const tipX = rest + (bx - rest) * reach;
+    const elbowX = (sx + tipX) / 2;
+    const elbowY = cy - a.lift * (0.4 + 0.6 * reach);
+    g.lineStyle(a.width, COLOR.dim).lineBetween(sx, cy, elbowX, elbowY).lineBetween(elbowX, elbowY, tipX, cy - 2);
+    g.fillStyle(COLOR.text).fillCircle(sx, cy, a.joint).fillCircle(elbowX, elbowY, a.joint);
+    g.lineStyle(2, COLOR.text).lineBetween(tipX - 3, cy - 6, tipX - 3, cy + 2).lineBetween(tipX + 3, cy - 6, tipX + 3, cy + 2);
+    // A grabbed item rides in the gripper on the way back.
+    if (ev && ev.kind === 'in' && p >= 0 && p < 1) {
+      const size = st.look.tierSizePx[Math.min(ev.tier, st.look.tierSizePx.length - 1)] * (1 - 0.4 * p);
+      g.fillStyle(TIER_COLORS[ev.tier]).fillPoints(shapeAt(ev.tier, tipX, cy - 2, size, size), true);
+    }
+  }
+
   private makeCompObj(index: number) {
-    const box = this.world(this.add.rectangle(0, 0, LAYOUT.pad.w + 20, LAYOUT.pad.h, COMP_COLOR, 0.2)
+    const box = this.world(this.add.rectangle(0, 0, LAYOUT.machine.w + 20, LAYOUT.machine.h, COMP_COLOR, 0.2)
       .setStrokeStyle(2, COMP_COLOR).setDepth(2)
       .setInteractive({ useHandCursor: true, draggable: true }));
     const label = this.world(this.add.text(0, 0, '', { ...FONT, fontSize: '11px' }).setOrigin(0.5).setDepth(2));
@@ -1062,7 +1135,7 @@ export class MainScene extends Phaser.Scene {
       const o = this.compObjs[i];
       if (this.compDragging?.index !== i) {
         if (c.slot !== null) o.box.setPosition(LAYOUT.beltX + LAYOUT.beltW / 2, slotTop(c.slot) + LAYOUT.slotH / 2);
-        else o.box.setPosition(t.x + t.w / 2, COMP_TRAY_Y + 34 + k++ * (LAYOUT.pad.h + 8));
+        else o.box.setPosition(t.x + t.w / 2, COMP_TRAY_Y + 34 + k++ * (LAYOUT.machine.h + 8));
       }
       const idle = compactorOutput(s, c.tier) > s.tierCap;
       o.box.setAlpha(idle ? 0.5 : 1);
@@ -1076,7 +1149,7 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const j = s.settings.juice;
     const now = this.visualNow;
-    this.updateRush(s.popEvents.length);
+    this.updateRush(s.popEvents.length + s.smeltEvents.length);
     let chains = 0;
     for (let e = 0; e < s.popEvents.length; e++) {
       const ev = s.popEvents[e];
@@ -1099,6 +1172,26 @@ export class MainScene extends Phaser.Scene {
       if (audible) this.popSound(hz);
     }
     s.popEvents.length = 0;
+    // Smelters (M17): each finished batch squashes the box, throws sparks of the new tier from it and plays the
+    // pop sound on the same rising pitch chain as pops. Arm moves only start the arm animation.
+    const a = j.arm;
+    for (let e = 0; e < s.smeltEvents.length; e++) {
+      const ev = s.smeltEvents[e];
+      const realNow = performance.now();
+      this.popChain = realNow - this.lastPopMs > j.pitchResetMs ? 0 : this.popChain + 1;
+      this.lastPopMs = realNow;
+      const semis = Math.min(this.popChain * j.semitonesPerMerge, j.maxSemitones);
+      this.smeltStart.set(ev.slot, now);
+      const cx = LAYOUT.smelter.x + LAYOUT.smelter.w / 2;
+      const cy = slotTop(ev.slot) + LAYOUT.slotH / 2;
+      this.sparks.particleTint = TIER_COLORS[ev.tier];
+      this.sparks.emitParticleAt(cx, cy, a.sparks + (j.sparks[ev.tier] ?? 0));
+      const hz = j.popBaseHz * Math.pow(2, semis / 12);
+      if (s.smeltEvents.length - e <= j.maxSoundsPerFrame) this.popSound(hz);
+    }
+    s.smeltEvents.length = 0;
+    for (const ev of s.armEvents) this.armStart.set(ev.slot, { at: now, kind: ev.kind, tier: ev.tier });
+    s.armEvents.length = 0;
     // Prism Charge bonuses and Vault sales (M14b). Reduce motion: no fountain.
     for (const ev of s.chargeEvents) this.juice.chargeBurst(ev.slot);
     s.chargeEvents.length = 0;
@@ -1236,7 +1329,7 @@ export class MainScene extends Phaser.Scene {
     this.playPops();
     this.playMoments();
     this.drawMoment();
-    this.syncPads();
+    this.syncSmelters();
     this.syncCompactors();
     this.updateZoom();
     this.draw();
@@ -1360,7 +1453,7 @@ export class MainScene extends Phaser.Scene {
     // Tray background
     const tr = LAYOUT.tray;
     g.fillStyle(COLOR.rings, 0.85);
-    g.fillRect(tr.x, slotTop(0), tr.w, (s.compactors.length > 0 ? COMP_TRAY_Y + 100 : 340) - slotTop(0));
+    g.fillRect(tr.x, slotTop(0), tr.w, (s.compactors.length > 0 ? COMP_TRAY_Y + 100 : COMP_TRAY_Y - 10) - slotTop(0));
 
     // Items, sliding from the slot above when they moved last tick; squash-and-pop after a merge.
     // Each tier has its own silhouette and a soft bloom that grows with the tier (M12).
@@ -1422,14 +1515,12 @@ export class MainScene extends Phaser.Scene {
       }
     }
 
-    // Pad timers: a thin bar right of the belt.
-    for (const p of s.pads) {
-      if (p.slot === null || p.timer <= 0) continue;
-      const frac2 = Math.min(1, p.timer / padHoldTicks(s));
-      ig.fillStyle(PAD_COLOR);
-      ig.fillRect(LAYOUT.beltX + LAYOUT.beltW + 8, slotTop(p.slot) + 2 + (LAYOUT.slotH - 4) * (1 - frac2), 3,
-        (LAYOUT.slotH - 4) * frac2);
-    }
+    // Smelters (M17): contents and arms, drawn where each box is now (tray, belt side or mid-drag).
+    this.smelterGfx.clear();
+    s.smelters.forEach((m, i) => {
+      const r = this.smelterObjs[i];
+      if (r) this.drawSmelter(this.smelterGfx, m, r.x, r.y, now);
+    });
   }
 
   /** A rock: an irregular lump a little wider than the belt, stable per slot. */

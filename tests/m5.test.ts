@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
-import { createState, tick, placePad, spawnItem, SimState } from '../src/sim/sim';
+import { createState, tick, placeSmelter, spawnItem, SimState } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { saveJson, loadGame, migrate, defaultPrefs, SAVE_VERSION } from '../src/sim/save';
 import { offlineCapSeconds, offlineCoinRate, collectOffline, goOffline } from '../src/sim/offline';
@@ -20,12 +20,12 @@ function busy(): SimState {
   const s = createState(openSettings(), 12345);
   s.coins = 1e9;
   buy(s, 'miners', 'max');
-  buy(s, 'pads', 'max');
+  buy(s, 'smelters', 'max');
   buy(s, 'tierUnlock', 'max');
   for (let k = 0; k < 4; k++) buy(s, 'beltSpeed');
-  buy(s, 'padHold', 'max');
+  buy(s, 'smeltSpeed', 'max');
   buy(s, 'minerSpeed', 'max');
-  [14, 16, 18, 20, 22].forEach((slot, i) => placePad(s, i, slot));
+  [14, 16, 18, 20, 22].forEach((slot, i) => placeSmelter(s, i, slot));
   run(s, 83.7);
   spawnItem(s, 4, 9);
   return s;

@@ -1,6 +1,9 @@
 // Smelt Down prestige (CLAUDE.md §3). Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { beltCap, createState, minerTier, placePad, canPlacePad, compactorAt, isRock, nextRockSeed, scheduleNugget } from './sim';
+import type { BlueprintEntry } from './sim';
+import {
+  beltCap, createState, minerTier, placeSmelter, canPlaceSmelter, compactorAt, isRock, nextRockSeed, scheduleNugget, smelterTiers, defaultSmelterTier,
+} from './sim';
 import { buy, isMaxed } from './shop';
 
 /**
@@ -39,10 +42,10 @@ function keptTierCap(s: SimState, depth: number): number {
 }
 
 /**
- * Smelt Down: resets coins, upgrades, pads, Compactors, cards, card milestones and the belt.
+ * Smelt Down: resets coins, upgrades, smelters, Compactors, cards, card milestones and the belt.
  * Keeps diamonds sold (total), tier unlocks up to the new Depth, Factory Level, the RNG streams, game speed,
  * (M15) the Crystal Charms with their open slots, and (M16) Seals, Seal upgrades and the Foreman.
- * Saves the placed pad slots as the blueprint for "Restore last layout".
+ * Saves the placed smelters (slot and recipe) as the blueprint for "Restore last layout".
  * Grants Cores, +beltCapStep belt cap (up to beltCapMax) and +1 Depth (up to depthMax).
  * Refused (returns false) below the threshold.
  */
@@ -61,6 +64,8 @@ export function smeltDown(s: SimState): boolean {
   fresh.cores = s.cores + d.coresPerSmelt;
   fresh.depth = depth;
   fresh.tierCap = keptTierCap(s, depth);
+  // The free smelter smelts the new Depth's ore (it was made before the Depth was set).
+  for (const m of fresh.smelters) m.tier = defaultSmelterTier(fresh);
   fresh.pendingOffline = s.pendingOffline;
   fresh.sessionDiamond = s.sessionDiamond; // a Smelt Down is not a new session
   fresh.diamondMoments = s.diamondMoments;
@@ -80,7 +85,8 @@ export function smeltDown(s: SimState): boolean {
   fresh.foreman = s.foreman;
   fresh.autoReroll = s.autoReroll;
   fresh.orderRngState = s.orderRngState;
-  fresh.blueprint = s.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => a - b);
+  fresh.blueprint = s.smelters.filter((m) => m.slot !== null).map((m) => ({ slot: m.slot!, tier: m.tier }))
+    .sort((a, b) => a.slot - b.slot);
   // M13: a new run gets a new rock seed; its rocks come with the vein the player picks next.
   fresh.rockSeed = nextRockSeed(s.rockSeed);
   fresh.rocks = [];
@@ -95,30 +101,38 @@ export function blueprintBlocked(s: SimState, slot: number): boolean {
   return isRock(s, slot) || compactorAt(s, slot) !== undefined;
 }
 
-/** Blueprint slots that don't hold a pad yet. Rock slots are left out: a rock stays for the whole run. */
-export function blueprintMissing(s: SimState): number[] {
+/** Blueprint entries without a smelter on their slot yet. Rock slots are left out: a rock stays for the whole run. */
+export function blueprintMissing(s: SimState): BlueprintEntry[] {
   if (!s.blueprint || s.veinPending) return [];
-  return s.blueprint.filter((slot) => !isRock(s, slot) && !s.pads.some((p) => p.slot === slot));
+  return s.blueprint.filter((e) => !isRock(s, e.slot) && !s.smelters.some((m) => m.slot === e.slot));
 }
 
 /**
- * "Restore last layout": re-places pads on the blueprint's slots, bottom slot first. Uses pads in the tray,
- * then buys more at the normal price. Skips blocked slots (another machine is there). Stops when it can't
- * afford a pad or owns the most pads. Returns the slots it placed a pad on.
+ * "Restore last layout": re-places smelters on the blueprint's slots with their recipes (when the tier is still
+ * unlocked), bottom slot first. Uses smelters in the tray, then buys more at the normal price. Skips blocked slots
+ * (another machine is there). Stops when it can't afford a smelter or owns the most. Returns the slots it placed.
  */
 export function restoreBlueprint(s: SimState): number[] {
   const placed: number[] = [];
-  const want = [...blueprintMissing(s)].sort((a, b) => b - a);
-  for (const slot of want) {
-    if (blueprintBlocked(s, slot)) continue;
-    let i = s.pads.findIndex((p) => p.slot === null);
+  const want = [...blueprintMissing(s)].sort((a, b) => b.slot - a.slot);
+  for (const e of want) {
+    if (blueprintBlocked(s, e.slot)) continue;
+    let i = s.smelters.findIndex((m) => m.slot === null);
     if (i < 0) {
-      if (isMaxed(s, 'pads') || buy(s, 'pads', 1) === 0) break;
-      i = s.pads.length - 1;
+      if (isMaxed(s, 'smelters') || buy(s, 'smelters', 1) === 0) break;
+      i = s.smelters.length - 1;
     }
-    if (!canPlacePad(s, i, slot)) continue;
-    placePad(s, i, slot);
-    placed.push(slot);
+    if (!canPlaceSmelter(s, i, e.slot)) continue;
+    placeSmelter(s, i, e.slot);
+    const m = s.smelters[i];
+    // A recipe from the last run may sit below this Depth's ore; it is restored as it was, if still unlocked.
+    if (smelterTiers(s).includes(e.tier) && m.tier !== e.tier) {
+      m.tier = e.tier;
+      m.bin = 0;
+      m.busy = false;
+      m.progress = 0;
+    }
+    placed.push(e.slot);
   }
   return placed;
 }

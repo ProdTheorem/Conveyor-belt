@@ -7,9 +7,9 @@ import { milestoneAt } from './sim';
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export const CHARM_TEXT: Record<CharmId, { name: string; text: (s: SimState) => string }> = {
-  padPops: {
-    name: 'Pad Pops',
-    text: (s) => `Pops on pads pay ×${1 + s.settings.charms.padPops.bonus} (the new item's value, paid at once)`,
+  hotSmelt: {
+    name: 'Hot Smelt',
+    text: (s) => `Smelts pay ×${1 + s.settings.charms.hotSmelt.bonus} (the new item's value, paid at once)`,
   },
   copperAsIron: {
     name: 'Copper as Iron',
@@ -21,7 +21,7 @@ export const CHARM_TEXT: Record<CharmId, { name: string; text: (s: SimState) => 
   },
   luckyPop: {
     name: 'Lucky Pop',
-    text: (s) => `${pct(s.settings.charms.luckyPop.chance)} chance a pop skips a tier (within the cap)`,
+    text: (s) => `${pct(s.settings.charms.luckyPop.chance)} chance a pop or smelt skips a tier (within the cap)`,
   },
   tightPress: {
     name: 'Tight Press',

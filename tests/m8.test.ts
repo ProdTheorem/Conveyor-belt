@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
-import { createState, tick, placePad, beltCap, beltSpeed, minerTier, SimState } from '../src/sim/sim';
+import { createState, tick, placeSmelter, beltCap, beltSpeed, minerTier, SimState } from '../src/sim/sim';
 import { buy, maxLevel } from '../src/sim/shop';
 import { smeltDown, smeltThreshold, canSmelt, smeltPreview } from '../src/sim/smelt';
 import { saveJson, loadGame, defaultPrefs, migrate, SAVE_VERSION } from '../src/sim/save';
@@ -15,10 +15,10 @@ function run(s: SimState, seconds: number): void {
 function builtUp(): SimState {
   const s = createState(openSettings(), 11);
   s.coins = 1e12;
-  for (const id of ['miners', 'minerSpeed', 'beltSpeed', 'tierUnlock', 'pads', 'padHold', 'compactors'] as const) {
+  for (const id of ['miners', 'minerSpeed', 'beltSpeed', 'tierUnlock', 'smelters', 'smeltSpeed', 'compactors'] as const) {
     buy(s, id, 'max');
   }
-  placePad(s, 0, 20);
+  placeSmelter(s, 0, 20);
   s.cardsPicked.push('vault', 'minerRate');
   run(s, 30);
   s.coins = 5e6;
@@ -41,9 +41,9 @@ describe('M8: Smelt Down', () => {
     // Reset
     expect(s.coins).toBe(0);
     expect(s.lifetimeCoins).toBe(0);
-    expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 });
+    expect(s.levels).toEqual({ minerSpeed: 0, beltSpeed: 0, smeltSpeed: 0, deepDrill: 0 });
     expect(s.miners.length).toBe(1);
-    expect(s.pads).toEqual([{ slot: null, timer: 0, filter: null, charge: 0, boosts: 0 }]);
+    expect(s.smelters).toEqual([{ slot: null, tier: 1, bin: 0, busy: false, progress: 0, ready: [], charge: 0, boosts: 0 }]);
     expect(s.compactors).toEqual([]);
     expect(s.cardsPicked).toEqual([]);
     expect(s.milestonesReached).toBe(0);

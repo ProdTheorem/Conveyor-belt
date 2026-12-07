@@ -1,15 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
-import { createState, tick, placePad, beltSpeed, minerRate, padHoldTicks, minersBlocked, SimState } from '../src/sim/sim';
+import { createState, tick, placeSmelter, beltSpeed, minerRate, smeltSeconds, minersBlocked, SimState } from '../src/sim/sim';
 import { buy, quote, costAt, level, maxLevel, isMaxed, UPGRADES, UpgradeId } from '../src/sim/shop';
 
-const GROWTH: { id: UpgradeId; key: 'miner' | 'minerSpeed' | 'beltSpeed' | 'pad' | 'padHold' | 'compactor' }[] = [
+const GROWTH: { id: UpgradeId; key: 'miner' | 'minerSpeed' | 'beltSpeed' | 'smelter' | 'smeltSpeed' | 'compactor' }[] = [
   { id: 'miners', key: 'miner' },
   { id: 'minerSpeed', key: 'minerSpeed' },
   { id: 'beltSpeed', key: 'beltSpeed' },
-  { id: 'pads', key: 'pad' },
-  { id: 'padHold', key: 'padHold' },
+  { id: 'smelters', key: 'smelter' },
+  { id: 'smeltSpeed', key: 'smeltSpeed' },
   { id: 'compactors', key: 'compactor' },
 ];
 
@@ -19,21 +19,26 @@ function run(s: SimState, seconds: number): void {
   while (s.time < end) tick(s);
 }
 
-/** 6 miners, every pad owned, all tiers unlocked, 4 pads spaced every other slot near the Vault. */
-function scenario(rate: number, speed: number, hold: number): SimState {
+/**
+ * 6 miners, every smelter owned, tiers up to diamond unlocked, 4 smelters spaced every other slot near the Vault:
+ * a chain iron → copper → gold → emerald → diamond (M17; these were 4 pads before).
+ */
+function scenario(rate: number, speed: number, smelt: number): SimState {
   const st = openSettings();
   st.minerRate = rate;
   st.beltSpeed = speed;
   st.beltSpeedCap = Math.max(st.beltSpeedCap, speed); // the scenario's speed, not the start cap
-  st.padHoldTicks = hold;
-  st.padHoldMax = Math.max(st.padHoldMax, hold);
+  st.smelter.smeltSeconds = smelt;
   const s = createState(st);
   s.coins = 1e12;
   buy(s, 'miners', 'max');
-  buy(s, 'pads', 'max');
-  buy(s, 'tierUnlock', 'max');
+  buy(s, 'smelters', 'max');
+  s.tierCap = st.diamondTier;
   s.coins = 0;
-  [16, 18, 20, 22].forEach((slot, i) => placePad(s, i, slot));
+  [16, 18, 20, 22].forEach((slot, i) => {
+    placeSmelter(s, i, slot);
+    s.smelters[i].tier = i;
+  });
   return s;
 }
 
@@ -69,7 +74,7 @@ describe('M3 shop', () => {
     expect([0, 1, 2].map((n) => costAt(s, 'tierUnlock', n))).toEqual([200, 4000, 50000]);
   });
 
-  it('upgrades change the sim: miner rate ×1.15, belt ×1.2 up to its cap, pad hold +8 up to its max', () => {
+  it('upgrades change the sim: miner rate ×1.15, belt ×1.2 up to its cap, smelt time ×0.85 down to its last level', () => {
     const s = createState(openSettings());
     s.coins = 1e15;
     buy(s, 'beltSpeed', 1);
@@ -79,8 +84,12 @@ describe('M3 shop', () => {
     buy(s, 'beltSpeed', 'max');
     expect(beltSpeed(s)).toBe(s.settings.beltSpeedCap);
     expect(isMaxed(s, 'beltSpeed')).toBe(true);
-    buy(s, 'padHold', 'max');
-    expect(padHoldTicks(s)).toBe(s.settings.padHoldMax);
+    const sm = s.settings.smelter;
+    buy(s, 'smeltSpeed', 1);
+    expect(smeltSeconds(s)).toBeCloseTo(sm.smeltSeconds * sm.timePerLevel, 9);
+    buy(s, 'smeltSpeed', 'max');
+    expect(isMaxed(s, 'smeltSpeed')).toBe(true);
+    expect(smeltSeconds(s)).toBeCloseTo(sm.smeltSeconds * Math.pow(sm.timePerLevel, sm.speedLevels), 9);
     buy(s, 'tierUnlock', 'max');
     expect(s.tierCap).toBe(s.settings.tierValues.length - 1);
     expect(buy(s, 'tierUnlock', 1)).toBe(0);
@@ -114,19 +123,19 @@ describe('M3 shop', () => {
     }
   });
 
-  it('6 miners at rate 10, 4 pads, hold 64: belt speed 5 → 10 raises coins/s by at least 50%', () => {
-    const slow = measure(scenario(10, 5, 64));
-    const fast = measure(scenario(10, 10, 64));
+  it('6 miners at rate 10, 4 smelters at 0.5 s: belt speed 5 → 10 raises coins/s by at least 50%', () => {
+    const slow = measure(scenario(10, 5, 0.5));
+    const fast = measure(scenario(10, 10, 0.5));
     console.log(`coins/s: speed 5 ${slow.coins.toFixed(2)}, speed 10 ${fast.coins.toFixed(2)} (x${(fast.coins / slow.coins).toFixed(2)})`);
     expect(fast.coins).toBeGreaterThanOrEqual(1.5 * slow.coins);
   });
 
-  it('6 miners, rate 3, speed 10, 4 pads: hold 16 → 64 takes diamonds/s from 0 to above 0', () => {
-    const short = measure(scenario(3, 10, 16));
-    const long = measure(scenario(3, 10, 64));
-    console.log(`diamonds/s: hold 16 ${short.diamonds.toFixed(3)}, hold 64 ${long.diamonds.toFixed(3)}`);
-    expect(short.diamonds).toBe(0);
-    expect(long.diamonds).toBeGreaterThan(0);
+  it('6 miners, rate 3, speed 10, 4 smelters: smelt time 2 s → 0.25 s at least doubles diamonds/s', () => {
+    const slow = measure(scenario(3, 10, 2));
+    const fast = measure(scenario(3, 10, 0.25));
+    console.log(`diamonds/s: 2 s smelt ${slow.diamonds.toFixed(3)}, 0.25 s smelt ${fast.diamonds.toFixed(3)}`);
+    expect(fast.diamonds).toBeGreaterThan(0);
+    expect(fast.diamonds).toBeGreaterThanOrEqual(2 * slow.diamonds);
   });
 
   it('miners blocked %: 0 on an idle belt, high when miners outrun the belt (supply cap off)', () => {

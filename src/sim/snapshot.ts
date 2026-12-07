@@ -3,18 +3,28 @@ import type { SimState } from './sim';
 import { createState } from './sim';
 import { defaultSettings, type Settings } from './settings';
 
-/** Everything except per-frame drawing data (moved flags and pending pop, charge and sale events and Diamond Moments). */
+/**
+ * Everything except per-frame drawing data (moved flags; pending pop, charge, sale, arm and smelt events; Diamond
+ * Moments).
+ */
 export function snapshot(s: SimState): string {
-  const { moved: _moved, popEvents: _popEvents, diamondMoments: _moments, chargeEvents: _charges, saleEvents: _sales, ...rest } = s;
+  const {
+    moved: _moved, popEvents: _popEvents, diamondMoments: _moments, chargeEvents: _charges, saleEvents: _sales,
+    armEvents: _arms, smeltEvents: _smelts, ...rest
+  } = s;
   return JSON.stringify(rest, null, 2) + '\n';
 }
 
 export function loadSnapshot(json: string): SimState {
-  const data = JSON.parse(json) as Omit<SimState, 'moved' | 'popEvents' | 'diamondMoments' | 'chargeEvents' | 'saleEvents'>;
+  const data = JSON.parse(json) as Omit<
+    SimState, 'moved' | 'popEvents' | 'diamondMoments' | 'chargeEvents' | 'saleEvents' | 'armEvents' | 'smeltEvents'
+  >;
   // Fields added since the snapshot was taken get their fresh-game values.
   const settings = fillDefaults(defaultSettings(), data.settings) as Settings;
   const base = createState(settings, 0);
-  return { ...base, ...data, settings, moved: new Array(data.slots.length).fill(false), popEvents: [], diamondMoments: [], chargeEvents: [], saleEvents: [] };
+  return { ...base, ...data, settings, moved: new Array(data.slots.length).fill(false), popEvents: [], diamondMoments: [], chargeEvents: [], saleEvents: [],
+    armEvents: [], smeltEvents: [],
+  };
 }
 
 /** `value` with any keys it lacks taken from `defaults` (objects only; arrays and numbers are kept as they are). */

@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
-import { createState, advance, tick, pop, placePad, removePad, SimState } from '../src/sim/sim';
-import { buyPad } from '../src/sim/shop';
+import { createState, advance, tick, pop, placeSmelter, SimState } from '../src/sim/sim';
+import { buySmelter } from '../src/sim/shop';
 
 const FRAME = 1 / 60;
 function run(s: SimState, seconds: number): void {
@@ -12,10 +12,14 @@ function run(s: SimState, seconds: number): void {
 const I = 0;
 const C = 1;
 
-describe('M2 pops + pads', () => {
-  it('free pad on slot 22, 1 miner: first copper within 15 s', () => {
+// M17: pads became smelters. The pad hold and release rules left with them; the pop rules stay, and the free
+// machine, its price and its payoff are checked for the smelter.
+describe('M2 pops (+ the smelter that replaced the pad in M17)', () => {
+  // M17: the free smelter starts on guide.smelterSlot (16): the pad waited at 22 for items to bunch up, but a
+  // smelter only needs them to arrive, and the copper it makes still rides 7 slots down to the Vault.
+  it('free smelter on its new-game slot, 1 miner: first copper within 15 s', () => {
     const s = createState(openSettings());
-    expect(placePad(s, 0, 22)).toBe(true);
+    expect(placeSmelter(s, 0, s.settings.guide.smelterSlot)).toBe(true);
     let firstCopper = -1;
     while (s.time < 30 && firstCopper < 0) {
       tick(s);
@@ -49,72 +53,33 @@ describe('M2 pops + pads', () => {
     expect(s.slots[23]).toBe(2);
   });
 
-  it('a pad releases its item when the slot behind holds a different tier', () => {
-    const s = createState(openSettings());
-    s.miners = [];
-    placePad(s, 0, 10);
-    s.slots[10] = I;
-    s.pads[0].timer = s.settings.padHoldTicks;
-    tick(s);
-    expect(s.slots[10]).toBe(I); // held: slot behind is empty
-    s.slots[9] = I;
-    tick(s);
-    expect(s.slots[10]).toBe(I); // held: same tier behind
-    s.slots[9] = C;
-    tick(s);
-    expect(s.slots[10]).toBe(C); // released: iron moved on, copper followed
-    expect(s.slots[11]).toBe(I);
-  });
-
-  it('a pad releases when its timer runs out, and right-click removal releases it', () => {
-    const s = createState(openSettings());
-    s.miners = [];
-    placePad(s, 0, 10);
-    s.slots[10] = I;
-    s.pads[0].timer = 3;
-    for (let k = 0; k < 3; k++) tick(s);
-    expect(s.slots[10]).toBe(I);
-    tick(s);
-    expect(s.slots[11]).toBe(I);
-
-    s.slots.fill(null);
-    s.slots[10] = I;
-    placePad(s, 0, 10);
-    tick(s);
-    expect(s.slots[10]).toBe(I);
-    removePad(s, 0);
-    expect(s.pads[0].slot).toBeNull();
-    tick(s);
-    expect(s.slots[11]).toBe(I);
-  });
-
-  it('pad purchase: 25 ×3, max 8, one machine per slot, slots 0–22 only', () => {
+  it('smelter purchase: 25 ×3, max 8, one machine per slot, slots 0–22 only', () => {
     const s = createState(openSettings());
     s.coins = 25;
-    expect(buyPad(s)).toBe(true);
+    expect(buySmelter(s)).toBe(true);
     expect(s.coins).toBe(0);
     s.coins = 1e12;
-    while (buyPad(s));
-    expect(s.pads.length).toBe(8);
-    expect(placePad(s, 0, 23)).toBe(false);
-    expect(placePad(s, 0, 5)).toBe(true);
-    expect(placePad(s, 1, 5)).toBe(false);
-    expect(placePad(s, 0, 0)).toBe(true); // move
-    expect(placePad(s, 1, 5)).toBe(true);
+    while (buySmelter(s));
+    expect(s.smelters.length).toBe(8);
+    expect(placeSmelter(s, 0, 23)).toBe(false);
+    expect(placeSmelter(s, 0, 5)).toBe(true);
+    expect(placeSmelter(s, 1, 5)).toBe(false);
+    expect(placeSmelter(s, 0, 0)).toBe(true); // move
+    expect(placeSmelter(s, 1, 5)).toBe(true);
   });
 
-  it('coins/s with 1 pad is at least 1.2x coins/s with 0 pads', () => {
-    const earned = (pads: boolean) => {
+  it('coins/s with 1 smelter is at least 1.2x coins/s with 0 smelters', () => {
+    const earned = (smelter: boolean) => {
       const s = createState(openSettings());
-      if (pads) placePad(s, 0, 22);
+      if (smelter) placeSmelter(s, 0, 22);
       run(s, 15);
       const before = s.coins;
       run(s, 60);
       return (s.coins - before) / 60;
     };
     const without = earned(false);
-    const withPad = earned(true);
-    console.log(`coins/s: 0 pads ${without.toFixed(3)}, 1 pad ${withPad.toFixed(3)}`);
-    expect(withPad).toBeGreaterThanOrEqual(1.2 * without);
+    const withSmelter = earned(true);
+    console.log(`coins/s: 0 smelters ${without.toFixed(3)}, 1 smelter ${withSmelter.toFixed(3)}`);
+    expect(withSmelter).toBeGreaterThanOrEqual(1.2 * without);
   });
 });

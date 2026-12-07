@@ -89,3 +89,17 @@ Read CLAUDE.md first; everything there still applies unless this file changes it
 
 ## Not now
 Refinery (second belt), the Lift, Desk mode, Geode Album, Steam achievements, physics jar, splitter, music, real art beyond code and SVG.
+
+## M17: Arms and Smelters (replaces pads) (L)
+Oscar (Dec 7): stopping items on the belt is not fun; use Factorio-style arms that feed smelters instead. Items never stop on the belt now. Where this section and the pad rules in CLAUDE.md or M9–M16 differ, this section wins.
+- **Smelter:** a furnace beside the belt (x 656–740) with an arm over its slot. Recipe: `smelter.batch` (3) items of tier T make 1 item of T+1. Click a smelter to cycle its recipe (the Depth ore tier up to cap − 1); changing it empties the bin and furnace but keeps finished items. Placement, drag, right-click refund and rocks work as pads did. 1 free, 25 × 3, max `smelter.max` (8).
+- **Tick:** Move → Grab → Drop → Pop → Smelt. Grab: an arm takes an item of its recipe tier off its slot when the bin has room (`smelter.bin`, 3). Drop: Compactors emit, then smelters, then miners. A smelter sets its oldest finished item (queue of `smelter.ready`, 3) into its slot when the slot is empty; a grab then an emit in one tick is a swap. Smelt: a full bin starts the furnace, which takes `smelter.smeltSeconds` (1 s) × `timePerLevel` (0.85)^level of game time.
+- **Belt pops:** 3 in a row still merge on the belt as a rare bonus.
+- **Renames:** Pad hold → Smelter speed (cost 40 × 1.6, 15 levels). Card Pad hold → Hot Furnace (10% faster). Card +1 free pad → Spare Smelter. Charm Pad Pops → Hot Smelt (each smelt pays its output's value). Seals Pad max → Smelter max, Pad hold → Smelter speed (5% faster per level). Prism Charge: a smelter charges while smelting diamond or better, at once when it outputs a Prism or better; items passing its slot that it does not grab use its boosts.
+- **Orders:** may also ask for the tier that brings the most value, however slowly it arrives (a smelter chain turns most ore into a few top-tier items).
+- **Save v12:** each pad becomes an empty smelter on the same slot; pad hold levels become Smelter speed levels (max 15); the blueprint keeps slots and recipes.
+- [x] (T) Every older test passes with smelters in place of pads (153 tests).
+- [x] (T) Free smelter, 1 miner: first copper within 15 s.
+- [x] (T) Bot reaches 1M diamonds in 14 to 21 days with 70% offline (15.0 days).
+- [x] (T) A bot that fills orders earns at least 25% more than one that only ships (x1.58).
+- [ ] Oscar plays it and says whether the arms feel better than pads.

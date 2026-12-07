@@ -1,11 +1,11 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { newPad,
+import { newSmelter,
   TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
-  padHoldTicks, compactorNeed, minerRateBonus, padsMax,
+  smeltSeconds, compactorNeed, minerRateBonus, smeltersMax,
 } from './sim';
 
-export type UpgradeId = 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'pads' | 'padHold' | 'compactors';
+export type UpgradeId = 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'smelters' | 'smeltSpeed' | 'compactors';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
 export type BuyMode = 1 | 'bulk' | 'max';
 
@@ -16,8 +16,8 @@ export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'deepDrill', tab: 'Miners', name: 'Deep Drill' },
   { id: 'beltSpeed', tab: 'Belt', name: 'Belt speed' },
   { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
-  { id: 'pads', tab: 'Machines', name: 'Pads' },
-  { id: 'padHold', tab: 'Machines', name: 'Pad hold' },
+  { id: 'smelters', tab: 'Machines', name: 'Smelters' },
+  { id: 'smeltSpeed', tab: 'Machines', name: 'Smelter speed' },
   { id: 'compactors', tab: 'Machines', name: 'Compactor' },
 ];
 
@@ -37,7 +37,7 @@ export function level(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
     case 'miners': return s.miners.length - st.minerCountStart - cardMiners(s);
-    case 'pads': return s.pads.length - st.padsStart;
+    case 'smelters': return s.smelters.length - st.smelter.start;
     case 'tierUnlock': return s.tierCap - st.tierCapStart;
     case 'compactors': return s.compactors.length;
     default: return s.levels[id];
@@ -49,11 +49,11 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
     case 'miners': return st.minerCountMax - st.minerCountStart - cardMiners(s);
-    case 'pads': return padsMax(s) - st.padsStart;
+    case 'smelters': return smeltersMax(s) - st.smelter.start;
     case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'compactors': return st.compactor.max;
     case 'deepDrill': return Infinity;
-    case 'padHold': return Math.max(0, Math.ceil((st.padHoldMax - st.padHoldTicks) / st.padHoldStep));
+    case 'smeltSpeed': return st.smelter.speedLevels;
     case 'beltSpeed': {
       // First level whose speed reaches the cap, less the levels that belt cards gave.
       let n = 0;
@@ -71,7 +71,7 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   }
 }
 
-const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', deepDrill: 'deepDrill', beltSpeed: 'beltSpeed', pads: 'pad', padHold: 'padHold', compactors: 'compactor' } as const;
+const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', deepDrill: 'deepDrill', beltSpeed: 'beltSpeed', smelters: 'smelter', smeltSpeed: 'smeltSpeed', compactors: 'compactor' } as const;
 
 /** Price of going from level n to n+1. Growth upgrades cost base × growth^n; tier unlocks use their price list. */
 export function costAt(s: SimState, id: UpgradeId, n: number): number {
@@ -116,7 +116,7 @@ export function canBuy(s: SimState, id: UpgradeId, mode: BuyMode): boolean {
 function applyLevel(s: SimState, id: UpgradeId): void {
   switch (id) {
     case 'miners': addMiner(s); break;
-    case 'pads': s.pads.push(newPad()); break;
+    case 'smelters': s.smelters.push(newSmelter(s)); break;
     case 'tierUnlock': s.tierCap++; break;
     case 'compactors': s.compactors.push({ slot: null, tier: 0, count: 0 }); break;
     default: s.levels[id]++;
@@ -133,7 +133,7 @@ export function buy(s: SimState, id: UpgradeId, mode: BuyMode = 1): number {
 }
 
 export const buyMiner = (s: SimState) => buy(s, 'miners') > 0;
-export const buyPad = (s: SimState) => buy(s, 'pads') > 0;
+export const buySmelter = (s: SimState) => buy(s, 'smelters') > 0;
 
 /** One-line value now and after the next level, for the shop row. */
 export function describe(s: SimState, id: UpgradeId): string {
@@ -147,7 +147,7 @@ export function describe(s: SimState, id: UpgradeId): string {
       if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax}, supply full: buy belt speed`;
       return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
-    case 'pads': return `${s.pads.length}/${padsMax(s)} pads`;
+    case 'smelters': return `${s.smelters.length}/${smeltersMax(s)}: ${st.smelter.batch} of a tier → 1 of the next`;
     case 'compactors': {
       const n = compactorNeed(s);
       return `${s.compactors.length}/${st.compactor.max}: ${n} of a tier → 1 item ${st.compactor.tierJump} tiers up`;
@@ -169,9 +169,9 @@ export function describe(s: SimState, id: UpgradeId): string {
       const next = beltSpeedAt(s, beltLevel(s) + 1);
       return maxed ? `${fmt(now)} slots/s (cap)` : `${fmt(now)} → ${fmt(next)} slots/s`;
     }
-    case 'padHold': {
-      const now = padHoldTicks(s);
-      return maxed ? `${now} ticks` : `${now} → ${Math.min(now + st.padHoldStep, st.padHoldMax)} ticks`;
+    case 'smeltSpeed': {
+      const now = smeltSeconds(s);
+      return maxed ? `${fmt(now)} s per batch` : `${fmt(now)} → ${fmt(now * st.smelter.timePerLevel)} s per batch`;
     }
   }
 }

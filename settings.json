@@ -19,11 +19,16 @@
   "coreMinerRate": 0.1,
   "deepDrillRate": 0.05,
   "rateWindowSeconds": 10,
-  "padHoldTicks": 8,
-  "padHoldStep": 8,
-  "padHoldMax": 128,
-  "padsStart": 1,
-  "padsMax": 8,
+  "smelter": {
+    "start": 1,
+    "max": 8,
+    "batch": 3,
+    "bin": 3,
+    "ready": 3,
+    "smeltSeconds": 1,
+    "timePerLevel": 0.85,
+    "speedLevels": 15
+  },
   "maxPopEvents": 64,
   "goalDiamonds": 1000000,
   "smeltDown": {
@@ -84,8 +89,8 @@
     "minerSpeed": { "base": 10, "growth": 1.25 },
     "deepDrill": { "base": 1000, "growth": 1.18 },
     "beltSpeed": { "base": 15, "growth": 1.3 },
-    "pad": { "base": 25, "growth": 3 },
-    "padHold": { "base": 40, "growth": 1.6 },
+    "smelter": { "base": 25, "growth": 3 },
+    "smeltSpeed": { "base": 40, "growth": 1.6 },
     "compactor": { "base": 20000, "growth": 3 },
     "tierUnlock": [200, 4000, 50000, 2000000, 50000000]
   },
@@ -105,6 +110,7 @@
     "shapeSparkPx": 7,
     "rings": { "ms": 420, "radius": 14, "step": 7, "width": 2, "max": 12 },
     "fountain": { "coins": [1, 1, 2, 3, 4, 6, 8], "speed": 260, "gravity": 700, "lifeMs": 700, "maxPerFrame": 14, "fireworkSparks": 40 },
+    "arm": { "ms": 200, "lift": 9, "width": 3, "joint": 2.5, "pip": 7, "out": 11, "squash": 1.15, "squashMs": 160, "sparks": 6 },
     "charge": { "burst": 12, "moteRadius": 2.5, "orbitX": 34, "orbitY": 15, "orbitMs": 1600, "ringRadius": 18 },
     "shimmer": { "minBusy": 0.5, "bandPx": 70, "periodMs": 1100, "alpha": 0.55 }
   },
@@ -152,14 +158,14 @@
   },
   "charms": {
     "slotMilestones": [1, 3, 6],
-    "padPops": { "bonus": 1 },
+    "hotSmelt": { "bonus": 1 },
     "twinDrop": { "rate": 0.5 },
     "luckyPop": { "chance": 0.1 },
     "tightPress": { "less": 1 }
   },
   "guide": {
-    "padSlot": 22,
-    "padSlotMin": 16
+    "smelterSlot": 16,
+    "smelterSlotMin": 10
   },
   "orders": {
     "enabled": true,
@@ -178,8 +184,8 @@
   },
   "seals": {
     "perOrder": 1,
-    "padMax": { "bonus": 1, "max": 4 },
-    "padHold": { "bonus": 5, "max": 10 },
+    "smelterMax": { "bonus": 1, "max": 4 },
+    "smeltSpeed": { "bonus": 0.05, "max": 10 },
     "orderSlot": { "bonus": 1, "max": 2 },
     "minerRate": { "bonus": 0.1, "max": -1 },
     "cost": { "base": 1, "growth": 1.5 },
@@ -202,12 +208,12 @@
     "milestoneGrowth": 3,
     "offerCount": 3,
     "minerRate": { "bonus": 0.25, "max": 8 },
-    "padHold": { "bonus": 8, "max": 4 },
+    "smeltSpeed": { "bonus": 0.1, "max": 4 },
     "beltLevel": { "bonus": 1, "max": 5 },
     "freeMiner": { "bonus": 1, "max": 5 },
     "vault": { "bonus": 1.25, "max": 8 },
     "ironValue": { "bonus": 2, "max": 3 },
     "offlineCap": { "bonus": 2, "max": 4 },
-    "freePad": { "bonus": 1, "max": 7 }
+    "freeSmelter": { "bonus": 1, "max": 7 }
   }
 }

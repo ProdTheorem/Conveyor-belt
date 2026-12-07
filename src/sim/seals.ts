@@ -1,12 +1,12 @@
 // Seal shop (M16): Seals come from filled orders and survive Smelt Down. Pure simulation: never import Phaser here.
 import type { SealLevels, SimState } from './sim';
-import { ensureOrders, orderSlots, padHoldTicks, padsMax } from './sim';
+import { ensureOrders, orderSlots, smeltSeconds, smeltersMax } from './sim';
 
 export type SealUpgradeId = keyof SealLevels | 'foreman';
 
 export const SEAL_UPGRADES: { id: SealUpgradeId; name: string }[] = [
-  { id: 'padMax', name: '+1 pad max' },
-  { id: 'padHold', name: '+5 pad hold' },
+  { id: 'smelterMax', name: '+1 smelter max' },
+  { id: 'smeltSpeed', name: 'Smelters 5% faster' },
   { id: 'orderSlot', name: '+1 order slot' },
   { id: 'minerRate', name: '+10% miner rate' },
   { id: 'foreman', name: 'Foreman' },
@@ -60,13 +60,16 @@ export function describeSeal(s: SimState, id: SealUpgradeId): string {
   const st = s.settings.seals;
   const maxed = sealMaxed(s, id);
   switch (id) {
-    case 'padMax': return maxed ? `${padsMax(s)} pads max` : `${padsMax(s)} → ${padsMax(s) + st.padMax.bonus} pads max`;
-    case 'padHold': return maxed ? `${padHoldTicks(s)} ticks` : `${padHoldTicks(s)} → ${padHoldTicks(s) + st.padHold.bonus} ticks`;
+    case 'smelterMax': return maxed ? `${smeltersMax(s)} smelters max` : `${smeltersMax(s)} → ${smeltersMax(s) + st.smelterMax.bonus} smelters max`;
+    case 'smeltSpeed': {
+      const now = smeltSeconds(s);
+      return maxed ? `${now.toFixed(2)} s per batch` : `${now.toFixed(2)} → ${(now * (1 - st.smeltSpeed.bonus)).toFixed(2)} s per batch`;
+    }
     case 'orderSlot': return maxed ? `${orderSlots(s)} orders` : `${orderSlots(s)} → ${orderSlots(s) + st.orderSlot.bonus} orders`;
     case 'minerRate': {
       const pct = (lv: number) => Math.round(st.minerRate.bonus * lv * 100);
       return `Miners +${pct(s.sealLevels.minerRate)}% → +${pct(s.sealLevels.minerRate + 1)}%`;
     }
-    case 'foreman': return s.foreman ? 'Buys pad hold for you' : 'Auto-buys pad hold; auto-reroll switch';
+    case 'foreman': return s.foreman ? 'Buys smelter speed for you' : 'Auto-buys smelter speed; auto-reroll switch';
   }
 }
