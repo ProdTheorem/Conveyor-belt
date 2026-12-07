@@ -1,11 +1,14 @@
 // The Breakthrough (SPEC_DRILL.md D2). Pure simulation: never import Phaser here.
 //
 // At the geode floor the player chooses when to break into the next geode. The factory, coins and cards reset; the
-// Drill keeps every part (built, equipped, hopper counts) and its Frame grows. The placed smelters are saved as a
-// blueprint that "Rebuild last layout" re-places at normal prices. Replaces Smelt Down, whose code is removed here.
-import type { BlueprintEntry, SimState } from './sim';
-import { createState, placeSmelter, canPlaceSmelter, compactorAt, isRock, scheduleNugget, smelterTiers, defaultSmelterTier } from './sim';
-import { buy, isMaxed } from './shop';
+// Drill keeps every part (built, equipped, hopper counts) and its Frame grows. The placed machines are saved as a
+// blueprint that "Rebuild last layout" re-places at normal prices (D3: on the lanes owned again).
+import type { BlueprintEntry, MachineKind, SimState } from './sim';
+import {
+  assemblerRecipes, armFilters, canPlace, createState, defaultSmelterTier, machineAt, machines, place, setAssemblerRecipe,
+  setSmelterTier,
+} from './sim';
+import { UpgradeId, buy, isMaxed } from './shop';
 import { copyDrill, currentGeode, geodeFloor, layerFloor } from './drill';
 
 /** True at the floor of the current geode, when a next geode exists in settings. */
@@ -18,28 +21,30 @@ export function nextGeode(s: SimState) {
   return s.settings.drill.geodes[s.drill.geode + 1] ?? null;
 }
 
+/** The placed machines as blueprint entries, bottom slot first. */
+export function layoutOf(s: SimState): BlueprintEntry[] {
+  const out: BlueprintEntry[] = [];
+  for (const m of s.smelters) if (m.slot !== null) out.push({ kind: 'smelter', lane: m.lane, slot: m.slot, tier: m.tier });
+  for (const a of s.arms) if (a.slot !== null) out.push({ kind: 'arm', lane: a.lane, slot: a.slot, tier: a.filter ?? -1 });
+  for (const a of s.assemblers) if (a.slot !== null) out.push({ kind: 'assembler', lane: a.lane, slot: a.slot, tier: a.recipe });
+  return out.sort((a, b) => a.lane - b.lane || a.slot - b.slot);
+}
+
 /**
- * Breakthrough: a fresh factory (coins, upgrades, smelters, belt, cards and card milestones, tier unlocks), with the
- * Drill kept whole and moved into the next geode at 0 m. Keeps the RNG streams, game speed, Factory Level, the guide
- * and the offline pile. Returns false (and changes nothing) unless canBreakthrough.
+ * Breakthrough: a fresh factory (coins, upgrades, lanes, machines, cards and card milestones, tier unlocks), with the
+ * Drill kept whole and moved into the next geode at 0 m. Keeps the card RNG, game speed, Factory Level, the guide,
+ * mastery and the offline pile. Returns false (and changes nothing) unless canBreakthrough.
  */
 export function breakthrough(s: SimState): boolean {
   if (!canBreakthrough(s)) return false;
   const fresh = createState(s.settings, s.rngState);
   fresh.rngState = s.rngState;
-  fresh.popRngState = s.popRngState;
   fresh.gameSpeed = s.gameSpeed;
-  fresh.diamondsSold = s.diamondsSold;
   fresh.tierMerges = [...s.tierMerges];
   fresh.pendingOffline = s.pendingOffline;
-  fresh.sessionDiamond = s.sessionDiamond;
   fresh.factoryLevelKept = s.factoryLevelKept + s.cardsPicked.length;
   fresh.guideStep = s.guideStep;
-  fresh.nuggetStats = s.nuggetStats;
-  fresh.nuggetRngState = s.nuggetRngState;
-  fresh.orderRngState = s.orderRngState;
-  fresh.blueprint = s.smelters.filter((m) => m.slot !== null).map((m) => ({ slot: m.slot!, tier: m.tier }))
-    .sort((a, b) => a.slot - b.slot);
+  fresh.blueprint = layoutOf(s);
   // The Drill: every part kept; the floor's metres move into pastDepth; the next geode starts at 0 m.
   const d = copyDrill(s.drill);
   d.pastDepth += layerFloor(s);
@@ -47,51 +52,53 @@ export function breakthrough(s: SimState): boolean {
   d.depth = 0;
   d.layer = 0;
   d.burnTimer = 0;
+  d.burnTimer2 = 0;
   fresh.drill = d;
   // The new geode's ore: miners drop it, the free smelter smelts it, and its next tier can be merged into.
   fresh.tierCap = Math.max(fresh.tierCap, currentGeode(fresh).oreTier + 1);
   for (const m of fresh.smelters) m.tier = defaultSmelterTier(fresh);
-  scheduleNugget(fresh);
   Object.assign(s, fresh);
   return true;
 }
 
-/** A blueprint slot is blocked when a rock or another machine (a Compactor) sits there now. */
-export function blueprintBlocked(s: SimState, slot: number): boolean {
-  return isRock(s, slot) || compactorAt(s, slot) !== undefined;
-}
+const SHOP_ID: Record<MachineKind, UpgradeId> = { smelter: 'smelters', arm: 'arms', assembler: 'assemblers' };
 
-/** Blueprint entries without a smelter on their slot yet. Rock slots are left out. */
+/** Blueprint entries on an owned lane with nothing of their kind on their spot yet. */
 export function blueprintMissing(s: SimState): BlueprintEntry[] {
-  if (!s.blueprint || s.veinPending) return [];
-  return s.blueprint.filter((e) => !isRock(s, e.slot) && !s.smelters.some((m) => m.slot === e.slot));
+  if (!s.blueprint) return [];
+  return s.blueprint.filter((e) => {
+    if (e.lane >= s.lanes.length) return false;
+    const at = machineAt(s, e.lane, e.slot);
+    return !at || at.kind !== e.kind;
+  });
 }
 
 /**
- * "Rebuild last layout": re-places smelters on the blueprint's slots with their recipes (when the tier can be
- * smelted now), bottom slot first. Uses smelters in the tray, then buys more at the normal price. Skips blocked
- * slots. Stops when it can't afford a smelter or owns the most. Returns the slots it placed.
+ * "Rebuild last layout": re-places the blueprint's machines with their settings (when they can be set now), on the
+ * lanes owned. Uses machines in the tray, then buys more at the normal price. Skips spots that are taken or that need
+ * a lane not bought yet. Stops buying a kind when it can't afford one or owns the most. Returns the entries placed.
  */
-export function restoreBlueprint(s: SimState): number[] {
-  const placed: number[] = [];
-  const want = [...blueprintMissing(s)].sort((a, b) => b.slot - a.slot);
-  for (const e of want) {
-    if (blueprintBlocked(s, e.slot)) continue;
-    let i = s.smelters.findIndex((m) => m.slot === null);
+export function restoreBlueprint(s: SimState): BlueprintEntry[] {
+  const placed: BlueprintEntry[] = [];
+  const broke = new Set<MachineKind>();
+  for (const e of blueprintMissing(s)) {
+    if (broke.has(e.kind) || machineAt(s, e.lane, e.slot)) continue;
+    const list = machines(s, e.kind);
+    let i = list.findIndex((m) => m.slot === null);
     if (i < 0) {
-      if (isMaxed(s, 'smelters') || buy(s, 'smelters', 1) === 0) break;
-      i = s.smelters.length - 1;
+      const id = SHOP_ID[e.kind];
+      if (isMaxed(s, id) || buy(s, id, 1) === 0) { broke.add(e.kind); continue; }
+      i = list.length - 1;
     }
-    if (!canPlaceSmelter(s, i, e.slot)) continue;
-    placeSmelter(s, i, e.slot);
-    const m = s.smelters[i];
-    if (smelterTiers(s).includes(e.tier) && m.tier !== e.tier) {
-      m.tier = e.tier;
-      m.bin = 0;
-      m.busy = false;
-      m.progress = 0;
+    if (!canPlace(s, e.kind, i, e.lane, e.slot)) continue;
+    place(s, e.kind, i, e.lane, e.slot);
+    if (e.kind === 'smelter') setSmelterTier(s, i, e.tier);
+    else if (e.kind === 'assembler' && assemblerRecipes(s).includes(e.tier)) setAssemblerRecipe(s, i, e.tier);
+    else if (e.kind === 'arm') {
+      const f = e.tier < 0 ? null : e.tier;
+      if (armFilters(s).includes(f)) s.arms[i].filter = f;
     }
-    placed.push(e.slot);
+    placed.push(e);
   }
   return placed;
 }

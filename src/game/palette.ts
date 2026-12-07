@@ -19,8 +19,8 @@ export const PALETTE = {
   basalt: '#4A4F5C',
   magma: '#C9502E',
   obsidian: '#3A2D52',
-  /** Iron, copper, gold, emerald, diamond, Prism, Starstone (M14). */
-  tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF', '#FF6FD8', '#FFF6D6'],
+  /** Iron, copper, gold, emerald, diamond; then the crafted parts (D3): Gear, Piston, Lens, Core. */
+  tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF', '#C99A6B', '#D8B25A', '#7FE0A8', '#B6F0FF'],
 } as const;
 
 type Name = Exclude<keyof typeof PALETTE, 'tiers'>;

@@ -3,13 +3,13 @@
 // layer and finishing a part. Drawing and input only: every rule lives in src/sim/drill.ts.
 import Phaser from 'phaser';
 import type { SimState, Tier } from '../sim/sim';
-import { TIER_NAMES } from '../sim/sim';
+import { TIER_NAMES, laneOffset } from '../sim/sim';
 import {
   PART_SLOTS, PartId, PartSlot, burnRate, cancelBuild, geodeLayers, slotOpen, unequip, currentGeode, frameLevel, totalDepth, currentLayer, layerProgress, drillMaxed, drillOn, drillStarved, equipPart, geodeFloor,
   metresPerSecond, edibleFrom, partBuilt, partEquipped, partSpec, partUnlocked, partsFor, startBuild,
 } from '../sim/drill';
 import { canBreakthrough } from '../sim/breakthrough';
-import { LAYOUT } from './layout';
+import { LAYOUT, laneLeft } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
 
 type Wrap = <T extends Phaser.GameObjects.GameObject>(o: T) => T;
@@ -45,9 +45,13 @@ const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758
 const STATS_X = LAYOUT.drill.x - 6;
 const ROW_H = 22;
 
-type RowId = PartId | 'none-thrusters' | 'none-booster';
-const isNone = (id: RowId): id is 'none-thrusters' | 'none-booster' => id.startsWith('none-');
-const SLOT_NAME: Record<PartSlot, string> = { bit: 'Bit', thrusters: 'Thrusters', booster: 'Booster' };
+type NoneId = 'none-thrusters' | 'none-booster' | 'none-intake';
+type RowId = PartId | NoneId;
+const isNone = (id: RowId): id is NoneId => id.startsWith('none-');
+const noneSlot = (id: NoneId) => id.slice(5) as 'thrusters' | 'booster' | 'intake';
+const SLOT_NAME: Record<PartSlot, string> = { bit: 'Bit', thrusters: 'Thrusters', booster: 'Booster', intake: 'Intake' };
+/** Height of the parts panel card (D3: four slots). */
+const PANEL_H = 398;
 
 interface Row {
   id: RowId;
@@ -88,10 +92,10 @@ export class DrillUi {
     this.stats = world(scene.add.text(STATS_X, LAYOUT.drill.y + 4, '', {
       fontFamily: FONT_NUM, fontSize: '11px', color: CSS.dim, align: 'right', lineSpacing: 3,
     }).setOrigin(1, 0).setDepth(4));
-    // Right of the bay, above where the return heap lies.
-    this.floorNote = world(scene.add.text(900, 470, '', {
-      ...font, fontSize: '13px', color: TIER_CSS[4], align: 'center', wordWrap: { width: 108 },
-    }).setOrigin(0.5, 0).setDepth(4));
+    // D3: in the shop column, above the Breakthrough button (the lanes fill the middle of the screen).
+    this.floorNote = scene.add.text(LAYOUT.shop.x + LAYOUT.shop.w / 2, 540, '', {
+      ...font, fontSize: '13px', color: TIER_CSS[4], align: 'center', wordWrap: { width: LAYOUT.shop.w - 40 },
+    }).setOrigin(0.5, 0).setDepth(4);
     const b = LAYOUT.drill;
     this.buildLine = world(scene.add.text(b.x + b.w - 6, b.y + 6, '', {
       fontFamily: FONT_NUM, fontSize: '11px', color: CSS.text, align: 'right', lineSpacing: 2,
@@ -104,7 +108,7 @@ export class DrillUi {
     // unlocked one to select it, then Build.
     const p = LAYOUT.drillPanel;
     // A card behind the panel, like the guide box above it.
-    scene.add.rectangle(p.x - 8, p.y - 8, p.w + 16, 316, COLOR.rings, 0.9).setOrigin(0).setStrokeStyle(1, COLOR.rails);
+    scene.add.rectangle(p.x - 8, p.y - 8, p.w + 16, PANEL_H, COLOR.rings, 0.9).setOrigin(0).setStrokeStyle(1, COLOR.rails);
     scene.add.text(p.x, p.y, 'THE DRILL', { ...font, fontSize: '13px', fontStyle: '500', color: CSS.accent });
     let y = p.y + 22;
     const addRow = (id: RowId, slot: PartSlot) => {
@@ -137,7 +141,7 @@ export class DrillUi {
   private clickRow(id: RowId): void {
     const s = this.sim();
     if (isNone(id)) {
-      const slot = id === 'none-thrusters' ? 'thrusters' : 'booster';
+      const slot = noneSlot(id);
       if (!slotOpen(s, slot) || s.drill[slot] === null) return;
       unequip(s, slot);
       console.log(`drill: ${slot} off`);
@@ -175,8 +179,10 @@ export class DrillUi {
     if (id === 'none-booster') {
       return slotOpen(s, 'booster') ? 'No booster.' : 'The booster slot opens with a bigger Frame at your first Breakthrough.';
     }
+    if (id === 'none-intake') return 'One intake: only the main lane feeds the Drill. Other lanes sell at their foot.';
     const p = partSpec(s, id);
     const parts: string[] = [];
+    if (p.sideIntake > 0) parts.push('The two lanes beside the main lane feed the Drill too, through a second intake with its own burn rate.');
     if (p.reach > 0) parts.push(`Also eats ${p.reach} tier below what the other parts allow; those gems dig ×${p.reachMul}.`);
     if (p.burnRate > 0) parts.push(`Burns ${p.burnRate} gems/s.`);
     parts.push(p.minTier > 0 ? `Eats ${TIER_NAMES[p.minTier]} and up (${TIER_NAMES[p.minTier - 1]} sells).` : 'Eats any tier.');
@@ -185,7 +191,10 @@ export class DrillUi {
       const g = s.settings.drill.geodes[p.unlockGeode];
       parts.push(p.unlockLayer > 0 ? `Unlocks when ${g.layers[p.unlockLayer - 1].name} breaks (${g.name}).` : `Unlocks in the ${g.name}.`);
     }
-    else if (!partBuilt(s, id)) parts.push(`Costs ${p.cost} ${TIER_NAMES[p.costTier]} delivered to the Drill.`);
+    else if (!partBuilt(s, id)) {
+      parts.push(`Costs ${p.cost} ${TIER_NAMES[p.costTier]} delivered to the Drill.`);
+      if (p.costTier >= TIER_NAMES.indexOf('Gear')) parts.push(`Make ${TIER_NAMES[p.costTier]}s in an Assembler and send them down the main lane.`);
+    }
     return parts.join(' ');
   }
 
@@ -382,6 +391,8 @@ export class DrillUi {
     g.fillStyle(COLOR.background, 0.7).fillPoints([
       { x: cx - 26, y: bitY }, { x: cx + 26, y: bitY }, { x: cx + 18, y: b.y + b.h }, { x: cx - 18, y: b.y + b.h },
     ], true);
+    // D3: the Twin Intake's chutes from the lanes beside the main one, behind everything.
+    if (s.drill.intake) this.drawIntake(g, s, cx, top, bw, off, false, 1, dropOff(s.drill.intake));
     // Chute from the foot of the belt into the intake.
     g.fillStyle(COLOR.belt).fillPoints([
       { x: LAYOUT.beltX - 2, y: b.y }, { x: LAYOUT.beltX + LAYOUT.beltW + 2, y: b.y },
@@ -430,10 +441,39 @@ export class DrillUi {
       const frac = s.drill.hopper[id] / Math.max(1, partSpec(s, id).cost);
       if (partSpec(s, id).slot === 'bit') this.drawBit(g, id, cx, bitY, 1, true, frac);
       else if (partSpec(s, id).slot === 'booster') this.drawBooster(g, id, cx, top, bw, bitY, now, 1, true, frac);
+      else if (partSpec(s, id).slot === 'intake') this.drawIntake(g, s, cx, top, bw, 1, true, frac, 0);
       else this.drawThrusters(g, id, cx, top, bw, 0, now, 1, true, frac);
     }
     // Rock chips.
     for (const c of this.chunks) g.fillStyle(c.color, Math.min(1, c.life * 2)).fillRect(c.x, c.y, c.size, c.size);
+  }
+
+  /**
+   * Twin Intake (D3): a funnel on each top corner of the body, with a chute down from the foot of each lane beside the
+   * main one (when that lane is owned).
+   */
+  private drawIntake(
+    g: Phaser.GameObjects.Graphics, s: SimState, cx: number, top: number, bw: number, alpha: number, ghost: boolean,
+    frac: number, dy: number,
+  ): void {
+    const b = LAYOUT.drill;
+    for (const side of [-1, 1]) {
+      const fx = cx + side * (bw / 2 - 18);
+      const owned = s.lanes.some((_, k) => laneOffset(s, k) === side);
+      if (owned && !ghost) {
+        const lx = laneLeft(side);
+        g.fillStyle(COLOR.belt, alpha).fillPoints([
+          { x: lx - 2, y: b.y }, { x: lx + LAYOUT.beltW + 2, y: b.y }, { x: fx + 7, y: top - 4 + dy }, { x: fx - 7, y: top - 4 + dy },
+        ], true);
+        g.lineStyle(1, COLOR.rails, alpha).lineBetween(lx - 2, b.y, fx - 7, top - 4 + dy).lineBetween(lx + LAYOUT.beltW + 2, b.y, fx + 7, top - 4 + dy);
+      }
+      const pts = [
+        { x: fx - 13, y: top - 10 + dy }, { x: fx + 13, y: top - 10 + dy }, { x: fx + 6, y: top + 4 + dy }, { x: fx - 6, y: top + 4 + dy },
+      ];
+      g.fillStyle(ghost ? COLOR.accent : COLOR.rails, ghost ? 0.1 + 0.6 * frac : alpha).fillPoints(pts, true);
+      g.lineStyle(1.5, ghost ? COLOR.accent : COLOR.dim, ghost ? 0.9 : alpha).strokePoints(pts, true);
+      if (!ghost) g.fillStyle(TIER_COLORS[5], alpha).fillRect(fx - 13, top - 11 + dy, 26, 3);
+    }
   }
 
   /** The Frame (D2): angled legs from the body to the bay floor, a pair per Frame level, and a light bar from level 2. */
@@ -634,7 +674,7 @@ export class DrillUi {
       let dim = false;
       if (isNone(r.id)) {
         name = 'None';
-        const slot = r.slot as 'thrusters' | 'booster';
+        const slot = noneSlot(r.id);
         on = slotOpen(s, slot) && s.drill[slot] === null;
         dim = !slotOpen(s, slot);
         status = dim ? 'needs a bigger Frame' : on ? 'equipped' : 'click to take off';

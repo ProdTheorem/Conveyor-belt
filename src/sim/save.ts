@@ -1,20 +1,28 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { BlueprintEntry, CharmId, OfflineReward, Order, SealLevels, SimState, Tier, Vein } from './sim';
-import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
+import type { BlueprintEntry, OfflineReward, SimState, Tier } from './sim';
+import { CARD_IDS, createState, checkMilestones } from './sim';
 import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
 import { DrillState, copyDrill, createDrill, emptyHopper } from './drill';
 
-export const SAVE_VERSION = 14;
+export const SAVE_VERSION = 15;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
   volume: number;
   muted: boolean;
-  /** Reduce motion (M11): Diamond Moments play only their sound; the return heap sweeps in at once. */
+  /** Reduce motion (M11): fewer shakes and flashes; the return heap sweeps in at once. */
   reduceMotion: boolean;
 }
+
+export type SavedMachine =
+  | { type: 'smelter'; lane: number; slot: number | null; tier: Tier; bin: number; busy: boolean; progress: number; ready: Tier[] }
+  | { type: 'arm'; lane: number; slot: number | null; filter: Tier | null }
+  | {
+    type: 'assembler'; lane: number; slot: number | null; recipe: number; have: [number, number]; busy: boolean;
+    progress: number; ready: Tier[];
+  };
 
 export interface SaveData {
   version: number;
@@ -22,57 +30,23 @@ export interface SaveData {
   savedAt: number;
   coins: number;
   lifetimeCoins: number;
-  diamondsSold: number;
-  diamondsSoldRun: number;
   levels: { minerSpeed: number; beltSpeed: number; smeltSpeed: number; deepDrill: number };
   tierCap: Tier;
-  slots: (Tier | null)[];
-  machines: (
-    | {
-      type: 'smelter'; slot: number | null; tier: Tier; bin: number; busy: boolean; progress: number;
-      ready: Tier[]; charge: number; boosts: number;
-    }
-    | { type: 'compactor'; slot: number | null; tier: Tier; count: number }
-  )[];
-  miners: { slot: number; progress: number }[];
+  /** D3: each lane's slots and its quarry's miners, lane 0 (the main lane) first. */
+  lanes: { slots: (Tier | null)[]; miners: { slot: number; progress: number }[] }[];
+  machines: SavedMachine[];
   cardsPicked: string[];
   factoryLevelKept: number;
   blueprint: BlueprintEntry[] | null;
-  /** M13: this run's rock seed, its rocks, its vein, and whether a vein choice is waiting. */
-  rockSeed: number;
-  rocks: number[];
-  vein: Vein;
-  veinPending: boolean;
-  /** M15: charm slots, Geode Nugget timers (game seconds) and the guide step. */
-  charms: (CharmId | null)[];
-  charmSlotsOpen: number;
-  nugget: { landedAt: number; expiresAt: number } | null;
-  nuggetNextAt: number | null;
-  nuggetBoostUntil: number;
-  nuggetRngState: number;
   guideStep: number;
-  /** M16: order cards, their RNG, Seals, Seal upgrades, the Foreman and its switch, and the arrival rates. */
-  orders: Order[];
-  orderRngState: number;
-  orderCursor: number;
-  seals: number;
-  sealLevels: SealLevels;
-  foreman: boolean;
-  autoReroll: boolean;
-  arrivalRates: number[];
-  arrivalBucket: number[];
   rngState: number;
-  popRngState: number;
   pendingOverlays: number;
   milestonesReached: number;
   cardOffer: string[] | null;
   pendingOffline: OfflineReward | null;
-  depth: number;
-  cores: number;
-  smelts: number;
   /** Merges per tier, lifetime (M12 tier mastery). */
   tierMerges: number[];
-  /** D1: the Great Drill: depth, layer, built and equipped parts, the part being built, hopper counts, burn timer. */
+  /** D1: the Great Drill: depth, layer, built and equipped parts, the part being built, hopper counts, burn timers. */
   drill: DrillState;
   /** 60 s averages for offline pay, plus the shorter readout windows and clock, so a load plays on exactly. */
   stats: {
@@ -86,10 +60,7 @@ export interface SaveData {
     blockedHistory: [number, number][];
     blockedBucket: number;
     minerTickBucket: number;
-    diamondHistory: number[];
-    diamondBucket: number;
     offlineCoinHistory: number[];
-    offlineDiamondHistory: number[];
     /** D1: metres dug per game second (offline digging uses the last 60 s) and the current second's metres. */
     metresHistory: number[];
     metresBucket: number;
@@ -109,48 +80,28 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     savedAt: now,
     coins: s.coins,
     lifetimeCoins: s.lifetimeCoins,
-    diamondsSold: s.diamondsSold,
-    diamondsSoldRun: s.diamondsSoldRun,
     levels: { ...s.levels },
     tierCap: s.tierCap,
-    slots: [...s.slots],
+    lanes: s.lanes.map((l) => ({ slots: [...l.slots], miners: l.miners.map((m) => ({ slot: m.slot, progress: m.progress })) })),
     machines: [
-      ...s.smelters.map((m) => ({ type: 'smelter' as const, ...m, ready: [...m.ready] })),
-      ...s.compactors.map((c) => ({ type: 'compactor' as const, slot: c.slot, tier: c.tier, count: c.count })),
+      ...s.smelters.map((m): SavedMachine => ({
+        type: 'smelter', lane: m.lane, slot: m.slot, tier: m.tier, bin: m.bin, busy: m.busy, progress: m.progress, ready: [...m.ready],
+      })),
+      ...s.arms.map((a): SavedMachine => ({ type: 'arm', lane: a.lane, slot: a.slot, filter: a.filter })),
+      ...s.assemblers.map((a): SavedMachine => ({
+        type: 'assembler', lane: a.lane, slot: a.slot, recipe: a.recipe, have: [a.have[0], a.have[1]], busy: a.busy,
+        progress: a.progress, ready: [...a.ready],
+      })),
     ],
-    miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
     factoryLevelKept: s.factoryLevelKept,
     blueprint: s.blueprint ? s.blueprint.map((e) => ({ ...e })) : null,
-    rockSeed: s.rockSeed,
-    rocks: [...s.rocks],
-    vein: s.vein,
-    veinPending: s.veinPending,
-    charms: [...s.charms],
-    charmSlotsOpen: s.charmSlotsOpen,
-    nugget: s.nugget ? { ...s.nugget } : null,
-    nuggetNextAt: s.nuggetNextAt,
-    nuggetBoostUntil: s.nuggetBoostUntil,
-    nuggetRngState: s.nuggetRngState,
     guideStep: s.guideStep,
-    orders: copyOrders(s.orders),
-    orderRngState: s.orderRngState,
-    orderCursor: s.orderCursor,
-    seals: s.seals,
-    sealLevels: { ...s.sealLevels },
-    foreman: s.foreman,
-    autoReroll: s.autoReroll,
-    arrivalRates: [...s.arrivalRates],
-    arrivalBucket: [...s.arrivalBucket],
     rngState: s.rngState,
-    popRngState: s.popRngState,
     pendingOverlays: s.pendingOverlays,
     milestonesReached: s.milestonesReached,
     cardOffer: s.cardOffer ? [...s.cardOffer] : null,
     pendingOffline: s.pendingOffline ? { ...s.pendingOffline } : null,
-    depth: s.depth,
-    cores: s.cores,
-    smelts: s.smelts,
     tierMerges: [...s.tierMerges],
     drill: copyDrill(s.drill),
     stats: {
@@ -164,10 +115,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
       blockedHistory: s.blockedHistory.map(([a, b]) => [a, b] as [number, number]),
       blockedBucket: s.blockedBucket,
       minerTickBucket: s.minerTickBucket,
-      diamondHistory: [...s.diamondHistory],
-      diamondBucket: s.diamondBucket,
       offlineCoinHistory: [...s.offlineCoinHistory],
-      offlineDiamondHistory: [...s.offlineDiamondHistory],
       metresHistory: [...s.drillStats.metresHistory],
       metresBucket: s.drillStats.metresBucket,
     },
@@ -177,12 +125,13 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
   };
 }
 
-function copyOrders(orders: Order[]): Order[] {
-  return orders.map((o) => ({ parts: o.parts.map((p) => ({ ...p })), lastFillAt: o.lastFillAt }));
-}
-
 export function saveJson(s: SimState, prefs: Prefs, now: number): string {
   return JSON.stringify(toSave(s, prefs, now));
+}
+
+/** The M13 rock seed of a v7 save (kept here so the old migration steps stay as they were). */
+function firstRockSeed(seed: number): number {
+  return (Math.imul((seed ^ 0x85ebca6b) >>> 0, 0xc2b2ae35) ^ 0x27d4eb2f) >>> 0;
 }
 
 /** Upgrades a save from version n to n+1. Add one entry per new version; never edit old ones. */
@@ -279,6 +228,49 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     ...d,
     drill: { ...d.drill, geode: 0, pastDepth: 0, booster: null, hopper: { ...emptyHopper(), ...d.drill.hopper } },
   }),
+  // v15 (D3 Lanes): the belt becomes lane 0 with its miners; smelters sit right of lane 0. The hidden legacy systems
+  // are deleted, so their fields go: Compactors, rocks and veins, charms, the Geode Nugget, orders, Seals and the
+  // Foreman, Smelt Down (Cores, Depth), diamonds sold and Prism/Starstone (any such item or recipe becomes a diamond).
+  // The Drill gets an empty intake slot and a second burn timer.
+  14: (d) => {
+    const top = 4;
+    const gem = (t: number | null) => (t === null ? null : Math.min(t, top));
+    const st = d.stats;
+    const p = d.pendingOffline;
+    return {
+      version: d.version,
+      savedAt: d.savedAt,
+      coins: d.coins,
+      lifetimeCoins: d.lifetimeCoins,
+      levels: { ...d.levels },
+      tierCap: Math.min(d.tierCap, top),
+      lanes: [{ slots: d.slots.map(gem), miners: d.miners }],
+      machines: d.machines.filter((m: any) => m.type === 'smelter').map((m: any) => ({
+        type: 'smelter', lane: 0, slot: m.slot, tier: Math.min(m.tier, top - 1), bin: m.bin, busy: m.busy, progress: m.progress,
+        ready: m.ready.map(gem),
+      })),
+      cardsPicked: d.cardsPicked,
+      factoryLevelKept: d.factoryLevelKept,
+      blueprint: d.blueprint ? d.blueprint.map((e: any) => ({ kind: 'smelter', lane: 0, slot: e.slot, tier: Math.min(e.tier, top - 1) })) : null,
+      guideStep: d.guideStep,
+      rngState: d.rngState,
+      pendingOverlays: d.pendingOverlays,
+      milestonesReached: d.milestonesReached,
+      cardOffer: d.cardOffer,
+      pendingOffline: p ? { coins: p.coins, metres: p.metres, awaySeconds: p.awaySeconds, paidSeconds: p.paidSeconds } : null,
+      tierMerges: d.tierMerges.slice(0, top + 1),
+      drill: { ...d.drill, intake: null, burnTimer2: 0, hopper: { ...emptyHopper(), ...d.drill.hopper } },
+      stats: {
+        itemsSold: st.itemsSold, ticks: st.ticks, time: st.time, acc: st.acc, rateHistory: st.rateHistory,
+        rateBucket: st.rateBucket, rateBucketTime: st.rateBucketTime, blockedHistory: st.blockedHistory,
+        blockedBucket: st.blockedBucket, minerTickBucket: st.minerTickBucket, offlineCoinHistory: st.offlineCoinHistory,
+        metresHistory: st.metresHistory, metresBucket: st.metresBucket,
+      },
+      volume: d.volume,
+      muted: d.muted,
+      reduceMotion: d.reduceMotion,
+    };
+  },
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -299,51 +291,35 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   const s = createState(settings, d.rngState);
   s.coins = d.coins;
   s.lifetimeCoins = d.lifetimeCoins;
-  s.diamondsSold = d.diamondsSold;
-  s.diamondsSoldRun = d.diamondsSoldRun;
   s.levels = { ...d.levels };
   s.tierCap = d.tierCap;
-  s.slots = [...d.slots];
-  s.moved = new Array(s.slots.length).fill(false);
+  s.lanes = d.lanes.map((l) => ({
+    slots: [...l.slots],
+    moved: new Array(l.slots.length).fill(false),
+    miners: l.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
+  }));
   s.smelters = [];
-  s.compactors = [];
+  s.arms = [];
+  s.assemblers = [];
   for (const m of d.machines) {
     if (m.type === 'smelter') {
-      const { type: _type, ...rest } = m;
-      s.smelters.push({ ...rest, ready: [...rest.ready] });
-    } else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
+      s.smelters.push({ lane: m.lane, slot: m.slot, tier: m.tier, bin: m.bin, busy: m.busy, progress: m.progress, ready: [...m.ready] });
+    } else if (m.type === 'arm') {
+      s.arms.push({ lane: m.lane, slot: m.slot, filter: m.filter });
+    } else {
+      s.assemblers.push({
+        lane: m.lane, slot: m.slot, recipe: m.recipe, have: [m.have[0], m.have[1]], busy: m.busy, progress: m.progress, ready: [...m.ready],
+      });
+    }
   }
-  s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
   s.factoryLevelKept = d.factoryLevelKept;
   s.blueprint = d.blueprint ? d.blueprint.map((e) => ({ ...e })) : null;
-  s.rockSeed = d.rockSeed;
-  s.rocks = [...d.rocks];
-  s.vein = d.vein;
-  s.veinPending = d.veinPending;
-  s.popRngState = d.popRngState;
-  s.charms = [...d.charms];
-  s.charmSlotsOpen = d.charmSlotsOpen;
-  s.nugget = d.nugget ? { ...d.nugget } : null;
-  s.nuggetBoostUntil = d.nuggetBoostUntil;
-  s.nuggetRngState = d.nuggetRngState;
   s.guideStep = d.guideStep;
-  s.orders = copyOrders(d.orders);
-  s.orderRngState = d.orderRngState;
-  s.orderCursor = d.orderCursor;
-  s.seals = d.seals;
-  s.sealLevels = { ...d.sealLevels };
-  s.foreman = d.foreman;
-  s.autoReroll = d.autoReroll;
-  s.arrivalRates = s.arrivalRates.map((_, i) => d.arrivalRates[i] ?? 0);
-  s.arrivalBucket = s.arrivalBucket.map((_, i) => d.arrivalBucket[i] ?? 0);
   s.pendingOverlays = d.pendingOverlays;
   s.milestonesReached = d.milestonesReached;
   s.cardOffer = d.cardOffer ? [...d.cardOffer] : null;
   s.pendingOffline = d.pendingOffline ? { ...d.pendingOffline } : null;
-  s.depth = d.depth;
-  s.cores = d.cores;
-  s.smelts = d.smelts;
   s.tierMerges = s.tierMerges.map((_, i) => d.tierMerges[i] ?? 0);
   const st = d.stats;
   s.itemsSold = st.itemsSold;
@@ -356,16 +332,11 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.blockedHistory = st.blockedHistory.map(([a, b]) => [a, b]);
   s.blockedBucket = st.blockedBucket;
   s.minerTickBucket = st.minerTickBucket;
-  s.diamondHistory = [...st.diamondHistory];
-  s.diamondBucket = st.diamondBucket;
   s.offlineCoinHistory = [...st.offlineCoinHistory];
-  s.offlineDiamondHistory = [...st.offlineDiamondHistory];
   s.drill = copyDrill(d.drill);
   s.drillStats.metresHistory = [...st.metresHistory];
   s.drillStats.metresBucket = st.metresBucket;
-  if (d.nuggetNextAt === null) scheduleNugget(s); // a migrated v9 save: the first nugget, from its clock
-  else s.nuggetNextAt = d.nuggetNextAt;
-  checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned (and opens charm slots)
+  checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned
   return { state: s, prefs: { volume: d.volume, muted: d.muted, reduceMotion: d.reduceMotion } };
 }
 

@@ -55,7 +55,7 @@ describe('D2 Breakthrough', () => {
     s.coins = 1e6;
     const free = s.smelters.find((m) => m.slot !== null);
     if (free) free.slot = null;
-    expect(restoreBlueprint(s)).toContain(20);
+    expect(restoreBlueprint(s).map((e) => e.slot)).toContain(20);
   });
 
   it('Scrap Scoop eats one tier below the other parts at half metres; Pile Driver eats gold and up at double', () => {

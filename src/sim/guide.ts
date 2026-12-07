@@ -1,6 +1,6 @@
 // Onboarding guide (SPEC_PHASE2 M15): 5 steps on a new save, skippable. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { canPlaceSmelter, placeSmelter } from './sim';
+import { canPlaceSmelter, minersPerLane, placeSmelter } from './sim';
 import type { ShopTab } from './shop';
 import { TABS } from './shop';
 
@@ -28,7 +28,7 @@ function stepDone(s: SimState, step: GuideStep, tabsSeen: ReadonlySet<ShopTab>):
   switch (step) {
     case 'smelt': return s.tierMerges.some((n) => n > 0);
     case 'smelter': return placedSmelters(s) >= 2;
-    case 'miner': return s.miners.length >= 2;
+    case 'miner': return minersPerLane(s) >= 2;
     case 'belt': return s.levels.beltSpeed >= 1;
     case 'tabs': return TABS.every((t) => tabsSeen.has(t));
   }
@@ -50,7 +50,7 @@ export function skipGuide(s: SimState): void {
 
 /**
  * A new save: the free smelter starts beside the belt, on the lowest free slot from guide.smelterSlot up to
- * guide.smelterSlotMin (a rock may sit on slot 22), so the first smelt comes without help. Returns the slot, or null
+ * guide.smelterSlotMin, so the first smelt comes without help. Returns the slot, or null
  * if none was free.
  */
 export function startNewGame(s: SimState): number | null {

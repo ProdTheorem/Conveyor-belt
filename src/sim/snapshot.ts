@@ -3,28 +3,22 @@ import type { SimState } from './sim';
 import { createState } from './sim';
 import { defaultSettings, type Settings } from './settings';
 
-/**
- * Everything except per-frame drawing data (moved flags; pending pop, charge, sale, arm and smelt events; Diamond
- * Moments).
- */
+type Events = 'popEvents' | 'saleEvents' | 'armEvents' | 'smeltEvents' | 'drillEvents';
+
+/** Everything except per-frame drawing data (moved flags and pending pop, sale, arm, smelt and Drill events). */
 export function snapshot(s: SimState): string {
-  const {
-    moved: _moved, popEvents: _popEvents, diamondMoments: _moments, chargeEvents: _charges, saleEvents: _sales,
-    armEvents: _arms, smeltEvents: _smelts, drillEvents: _drill, ...rest
-  } = s;
-  return JSON.stringify(rest, null, 2) + '\n';
+  const { popEvents: _p, saleEvents: _s, armEvents: _a, smeltEvents: _m, drillEvents: _d, ...rest } = s;
+  const lanes = rest.lanes.map(({ moved: _moved, ...lane }) => lane);
+  return JSON.stringify({ ...rest, lanes }, null, 2) + '\n';
 }
 
 export function loadSnapshot(json: string): SimState {
-  const data = JSON.parse(json) as Omit<
-    SimState, 'moved' | 'popEvents' | 'diamondMoments' | 'chargeEvents' | 'saleEvents' | 'armEvents' | 'smeltEvents' | 'drillEvents'
-  >;
+  const data = JSON.parse(json) as Omit<SimState, Events>;
   // Fields added since the snapshot was taken get their fresh-game values.
   const settings = fillDefaults(defaultSettings(), data.settings) as Settings;
   const base = createState(settings, 0);
-  return { ...base, ...data, settings, moved: new Array(data.slots.length).fill(false), popEvents: [], diamondMoments: [], chargeEvents: [], saleEvents: [],
-    armEvents: [], smeltEvents: [], drillEvents: [],
-  };
+  const lanes = data.lanes.map((l) => ({ ...l, moved: new Array(l.slots.length).fill(false) }));
+  return { ...base, ...data, lanes, settings, popEvents: [], saleEvents: [], armEvents: [], smeltEvents: [], drillEvents: [] };
 }
 
 /** `value` with any keys it lacks taken from `defaults` (objects only; arrays and numbers are kept as they are). */

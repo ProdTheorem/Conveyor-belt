@@ -125,7 +125,7 @@ export class TestPanel {
       const label = h % 24 === 0 ? `+${h / 24}d` : `+${h}h`;
       this.button(X0 + i * (sw + 4), 218, sw, 26, label, () => {
         this.scene.timeSkip(h);
-        this.say(`Time skip ${label}: see the return heap by the Vault`);
+        this.say(`Time skip ${label}: see the return heap by the Drill`);
       });
     });
     const rx = X0 + skips.length * (sw + 4);
@@ -207,12 +207,12 @@ export class TestPanel {
   }
 
   private stepTier(d: number): void {
-    const n = this.scene.sim.settings.tierValues.length;
+    const n = TIER_NAMES.length;
     this.spawnTier = (this.spawnTier + d + n) % n;
   }
 
   private stepSlot(d: number): void {
-    const n = this.scene.sim.slots.length;
+    const n = this.scene.sim.settings.slotCount;
     this.spawnSlot = (this.spawnSlot + d + n) % n;
   }
 
@@ -286,7 +286,7 @@ export class TestPanel {
     this.spawnTierText.setText(TIER_NAMES[this.spawnTier] ?? `T${this.spawnTier}`);
     this.spawnSlotText.setText(String(this.spawnSlot));
 
-    const items = s.slots.filter((x) => x !== null).length;
+    const items = s.lanes.reduce((n, l) => n + l.slots.filter((x) => x !== null).length, 0);
     const lines = [
       `FPS ${fps.toFixed(0)} (avg ${this.averageFps().toFixed(1)})  Items ${items}`,
       `Tick ${s.ticks}  game time ${(s.time / 60).toFixed(1)} min${sc.paused ? "  PAUSED" : ""}`,

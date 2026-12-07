@@ -51,7 +51,7 @@ export function geodeRings(settings: Settings, smelts: number, cx: number, cy: n
 
 /**
  * Unit silhouette per tier (M9 shapes), scaled so its size is 1: iron a rough square, copper a circle, gold a
- * hexagon, emerald an octagon, diamond a faceted kite; M14: Prism a triangle, Starstone an 8-point star.
+ * hexagon, emerald an octagon, diamond a faceted kite; D3 crafted parts: Gear a cog, Piston a capsule, Lens an ellipse, Core a square on its corner.
  */
 export const TIER_SHAPES: Pt[][] = [
   // Iron: rough square
@@ -65,10 +65,14 @@ export const TIER_SHAPES: Pt[][] = [
   regular(8, Math.PI / 8),
   // Diamond: kite, wide top, long point down
   [{ x: 0, y: -0.5 }, { x: 0.42, y: -0.18 }, { x: 0, y: 0.5 }, { x: -0.42, y: -0.18 }],
-  // Prism: triangle, point up
-  [{ x: 0, y: -0.5 }, { x: 0.5, y: 0.4 }, { x: -0.5, y: 0.4 }],
-  // Starstone: 8-point star
-  star(8, 0.5, 0.22),
+  // D3 crafted parts. Gear: a cog.
+  star(8, 0.5, 0.36),
+  // Piston: a tall capsule
+  [{ x: -0.26, y: -0.5 }, { x: 0.26, y: -0.5 }, { x: 0.3, y: -0.3 }, { x: 0.3, y: 0.5 }, { x: -0.3, y: 0.5 }, { x: -0.3, y: -0.3 }],
+  // Lens: a flat ellipse
+  regular(14, 0).map((p) => ({ x: p.x, y: p.y * 0.6 })),
+  // Core: a square on its corner
+  regular(4, -Math.PI / 2),
 ];
 
 /** Facet lines inside the diamond kite (pairs of points). */
@@ -104,8 +108,3 @@ export function shapeAt(tier: number, cx: number, cy: number, w: number, h: numb
   return TIER_SHAPES[Math.min(tier, TIER_SHAPES.length - 1)].map((p) => ({ x: cx + p.x * w, y: cy + p.y * h }));
 }
 
-/** Camera zoom for a Depth: 100%, 95%, 90%, 85%. */
-export function depthZoom(settings: Settings, depth: number): number {
-  const z = settings.look.depthZoom;
-  return z[Math.min(Math.max(0, depth), z.length - 1)];
-}

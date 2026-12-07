@@ -1,19 +1,16 @@
 // Shop upgrades. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { newSmelter,
-  TIER_NAMES, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw, minerRateCap, supplyCap,
-  smeltSeconds, compactorNeed, minerRateBonus, smeltersMax,
+import {
+  TIER_NAMES, addLane, addMiner, beltCap, beltSpeed, beltSpeedAt, beltLevel, cardLevel, minerRate, minerRateRaw,
+  minerRateCap, minersPerLane, newArm, newAssembler, newSmelter, smeltSeconds, supplyCap, minerRateBonus,
 } from './sim';
 
-export type UpgradeId = 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'smelters' | 'smeltSpeed' | 'compactors';
+export type UpgradeId =
+  | 'miners' | 'minerSpeed' | 'deepDrill' | 'beltSpeed' | 'tierUnlock' | 'lanes' | 'smelters' | 'smeltSpeed' | 'arms' | 'assemblers';
 export type ShopTab = 'Miners' | 'Belt' | 'Machines';
 export type BuyMode = 1 | 'bulk' | 'max';
 
 export const TABS: ShopTab[] = ['Miners', 'Belt', 'Machines'];
-/** Upgrades the shop shows: D1 hides the Compactor (legacy.compactor). */
-export function shownUpgrades(s: SimState) {
-  return UPGRADES.filter((u) => u.id !== 'compactors' || s.settings.legacy.compactor);
-}
 
 export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'miners', tab: 'Miners', name: 'Miners' },
@@ -22,30 +19,35 @@ export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'deepDrill', tab: 'Miners', name: 'Sharper Picks' },
   { id: 'beltSpeed', tab: 'Belt', name: 'Belt speed' },
   { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
+  // D3: another belt with its own quarry.
+  { id: 'lanes', tab: 'Belt', name: 'New lane' },
   { id: 'smelters', tab: 'Machines', name: 'Smelters' },
   { id: 'smeltSpeed', tab: 'Machines', name: 'Smelter speed' },
-  { id: 'compactors', tab: 'Machines', name: 'Compactor' },
+  { id: 'arms', tab: 'Machines', name: 'Transfer arms' },
+  { id: 'assemblers', tab: 'Machines', name: 'Assemblers' },
 ];
 
-/** Miners the free miner card gave: they don't count as bought, so they never raise the miner price. */
+/** Miner levels the free miner card gave: they don't count as bought, so they never raise the miner price. */
 function cardMiners(s: SimState): number {
   const given = cardLevel(s, 'freeMiner') * s.settings.cards.freeMiner.bonus;
-  return Math.min(given, s.miners.length - s.settings.minerCountStart);
+  return Math.min(given, minersPerLane(s) - s.settings.minerCountStart);
 }
 
-/** True when the miners you own already drop the most the belt allows, so another miner adds no drops. */
+/** True when each lane's miners already drop the most the belt allows, so another miner adds no drops. */
 export function supplyFull(s: SimState): boolean {
-  return minerRateRaw(s) * s.miners.length >= supplyCap(s) - 1e-9;
+  return minerRateRaw(s) * minersPerLane(s) >= supplyCap(s) - 1e-9;
 }
 
 /** Current level of an upgrade (0 = nothing bought). */
 export function level(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
-    case 'miners': return s.miners.length - st.minerCountStart - cardMiners(s);
+    case 'miners': return minersPerLane(s) - st.minerCountStart - cardMiners(s);
     case 'smelters': return s.smelters.length - st.smelter.start;
+    case 'arms': return s.arms.length;
+    case 'assemblers': return s.assemblers.length;
+    case 'lanes': return s.lanes.length - 1;
     case 'tierUnlock': return s.tierCap - st.tierCapStart;
-    case 'compactors': return s.compactors.length;
     default: return s.levels[id];
   }
 }
@@ -55,11 +57,11 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   const st = s.settings;
   switch (id) {
     case 'miners': return st.minerCountMax - st.minerCountStart - cardMiners(s);
-    case 'smelters': return smeltersMax(s) - st.smelter.start;
-    // D1 hides Prism and Starstone (legacy.aboveDiamond): unlocks stop at diamond.
-    case 'tierUnlock': return st.legacy.aboveDiamond ? st.cost.tierUnlock.length
-      : Math.min(st.cost.tierUnlock.length, st.diamondTier - st.tierCapStart);
-    case 'compactors': return st.legacy.compactor ? st.compactor.max : 0;
+    case 'smelters': return st.smelter.max - st.smelter.start;
+    case 'arms': return st.transferArm.max;
+    case 'assemblers': return st.assembler.max;
+    case 'lanes': return st.lanes.max - 1;
+    case 'tierUnlock': return st.cost.tierUnlock.length;
     case 'deepDrill': return Infinity;
     case 'smeltSpeed': return st.smelter.speedLevels;
     case 'beltSpeed': {
@@ -79,15 +81,16 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   }
 }
 
-const COST_KEY = { miners: 'miner', minerSpeed: 'minerSpeed', deepDrill: 'deepDrill', beltSpeed: 'beltSpeed', smelters: 'smelter', smeltSpeed: 'smeltSpeed', compactors: 'compactor' } as const;
+const COST_KEY = {
+  miners: 'miner', minerSpeed: 'minerSpeed', deepDrill: 'deepDrill', beltSpeed: 'beltSpeed', smelters: 'smelter',
+  smeltSpeed: 'smeltSpeed', lanes: 'lane', arms: 'transferArm', assemblers: 'assembler',
+} as const;
 
 /** Price of going from level n to n+1. Growth upgrades cost base × growth^n; tier unlocks use their price list. */
 export function costAt(s: SimState, id: UpgradeId, n: number): number {
   if (id === 'tierUnlock') return s.settings.cost.tierUnlock[n] ?? Infinity;
   const c = s.settings.cost[COST_KEY[id]];
-  // Deep Drill costs more the deeper you are: × (1 + Depth).
-  const depth = id === 'deepDrill' ? 1 + s.depth : 1;
-  return c.base * Math.pow(c.growth, n) * depth;
+  return c.base * Math.pow(c.growth, n);
 }
 
 /** How many levels a buy would get, and their total cost. count 0 means the buy is refused. */
@@ -125,8 +128,10 @@ function applyLevel(s: SimState, id: UpgradeId): void {
   switch (id) {
     case 'miners': addMiner(s); break;
     case 'smelters': s.smelters.push(newSmelter(s)); break;
+    case 'arms': s.arms.push(newArm()); break;
+    case 'assemblers': s.assemblers.push(newAssembler(s)); break;
+    case 'lanes': addLane(s); break;
     case 'tierUnlock': s.tierCap++; break;
-    case 'compactors': s.compactors.push({ slot: null, tier: 0, count: 0 }); break;
     default: s.levels[id]++;
   }
 }
@@ -148,18 +153,21 @@ export function describe(s: SimState, id: UpgradeId): string {
   const st = s.settings;
   const fmt = (x: number) => (Number.isInteger(x) ? String(x) : x.toFixed(2));
   const maxed = isMaxed(s, id);
+  const lanes = s.lanes.length;
   switch (id) {
     case 'miners': {
-      const supply = minerRate(s) * s.miners.length;
+      const per = minersPerLane(s);
+      const supply = minerRate(s) * per;
+      const where = lanes > 1 ? ` per lane (×${lanes})` : '';
       // Supply full: another miner adds no drops until the belt is faster.
-      if (!maxed && supplyFull(s)) return `${s.miners.length}/${st.minerCountMax}, supply full: buy belt speed`;
-      return `${s.miners.length}/${st.minerCountMax} miners, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
+      if (!maxed && supplyFull(s)) return `${per}/${st.minerCountMax}${where}, supply full: buy belt speed`;
+      return `${per}/${st.minerCountMax}${where}, ${fmt(supply)} of ${fmt(supplyCap(s))} drops/s`;
     }
-    case 'smelters': return `${s.smelters.length}/${smeltersMax(s)}: ${st.smelter.batch} of a tier → 1 of the next`;
-    case 'compactors': {
-      const n = compactorNeed(s);
-      return `${s.compactors.length}/${st.compactor.max}: ${n} of a tier → 1 item ${st.compactor.tierJump} tiers up`;
-    }
+    case 'lanes':
+      return maxed ? `${lanes} lanes` : `${lanes} → ${lanes + 1} lanes, each with ${minersPerLane(s)} miner${minersPerLane(s) > 1 ? 's' : ''}`;
+    case 'smelters': return `${s.smelters.length}/${st.smelter.max}: ${st.smelter.batch} of a tier → 1 of the next`;
+    case 'arms': return `${s.arms.length}/${st.transferArm.max}: swing items toward the main lane`;
+    case 'assemblers': return `${s.assemblers.length}/${st.assembler.max}: 2 gems from 2 lanes → 1 part`;
     case 'tierUnlock':
       return maxed ? `Up to ${TIER_NAMES[s.tierCap]}` : `Up to ${TIER_NAMES[s.tierCap]} → ${TIER_NAMES[s.tierCap + 1]}`;
     case 'minerSpeed': {
