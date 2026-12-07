@@ -5,7 +5,7 @@ import Phaser from 'phaser';
 import type { SimState, Tier } from '../sim/sim';
 import { TIER_NAMES } from '../sim/sim';
 import {
-  PartId, PartSlot, burnRate, cancelBuild, currentLayer, drillMaxed, drillOn, drillStarved, equipPart, geodeFloor,
+  PartId, PartSlot, burnRate, cancelBuild, currentLayer, layerProgress, drillMaxed, drillOn, drillStarved, equipPart, geodeFloor,
   metresPerSecond, minEdibleTier, partBuilt, partEquipped, partSpec, partUnlocked, partsFor, startBuild, unequipThrusters,
 } from '../sim/drill';
 import { LAYOUT } from './layout';
@@ -36,6 +36,10 @@ export function layerCss(name: string): string {
 const BELT_CX = LAYOUT.beltX + LAYOUT.beltW / 2;
 const FLAME = TIER_COLORS[1];
 const FLAME_CORE = TIER_COLORS[2];
+/** Shadow lines on the copper Crusher drum. */
+const FURNACE_DARK = COLOR.soil;
+/** Stable 0..1 hash for strata and pebbles. */
+const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
 /** Left of the bay: stats and the geode-floor note, right-aligned to this x. */
 const STATS_X = LAYOUT.drill.x - 6;
 const ROW_H = 22;
@@ -64,6 +68,13 @@ export class DrillUi {
   private hovered: RowId | null = null;
   /** Bit spin phase: turns a little with every gem eaten. */
   private spin = 0;
+  /** 0..1: rises with each gem eaten and cools over time; drives the bit's spin, the core glow, flames and shake. */
+  private heat = 0;
+  private lastTier: Tier = 0;
+  private lastFrame = 0;
+  /** Strata scroll in px, easing toward depth × look.scrollPxPerMetre. */
+  private scroll = 0;
+  private chunks: { x: number; y: number; vx: number; vy: number; life: number; color: number; size: number }[] = [];
   /** A part just built, dropping onto the Drill (real-time ms start); the clank plays when it lands. */
   private drop: { part: PartId; start: number; clanked: boolean } | null = null;
 
@@ -170,6 +181,7 @@ export class DrillUi {
   update(now: number): void {
     const s = this.sim();
     this.playEvents(now);
+    this.animate(now);
     this.drawDrill(now);
     this.updateTexts(now);
     this.updatePanel();
@@ -191,8 +203,12 @@ export class DrillUi {
     let sparks = 0;
     for (const e of s.drillEvents) {
       if (e.kind === 'eat') {
-        this.spin += 1;
-        if (sparks++ < 2) this.hooks.sparks(BELT_CX, LAYOUT.drill.y + LAYOUT.drill.h - 4, e.tier, l.eatSparks);
+        this.heat = Math.min(1, this.heat + l.heatPerGem);
+        this.lastTier = e.tier;
+        if (sparks++ < 2) {
+          this.hooks.sparks(BELT_CX, LAYOUT.drill.y + LAYOUT.drill.h - 6, e.tier, l.eatSparks);
+          this.debris(BELT_CX, LAYOUT.drill.y + LAYOUT.drill.h - 8, l.debris);
+        }
       } else if (e.kind === 'hopper') {
         if (sparks++ < 2) this.hooks.sparks(BELT_CX, LAYOUT.drill.y + 14, e.tier, 3);
       } else if (e.kind === 'break') {
@@ -226,10 +242,86 @@ export class DrillUi {
     s.drillEvents.length = 0;
   }
 
+  /** Per frame: heat cools, the bit spins faster while the Drill eats, the strata scroll toward the depth, debris falls. */
+  private animate(now: number): void {
+    const s = this.sim();
+    const l = s.settings.drill.look;
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastFrame) / 1000));
+    this.lastFrame = now;
+    this.heat *= Math.exp(-dt * l.heatDecay);
+    if (!this.hooks.reduceMotion()) this.spin += dt * (l.spinIdle + l.spinHot * this.heat);
+    const target = s.drill.depth * l.scrollPxPerMetre;
+    this.scroll += (target - this.scroll) * Math.min(1, dt * 6);
+    if (Math.abs(target - this.scroll) > 500) this.scroll = target;
+    for (const c of this.chunks) {
+      c.vy += 420 * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.life -= dt;
+    }
+    this.chunks = this.chunks.filter((c) => c.life > 0 && c.y < LAYOUT.drill.y + LAYOUT.drill.h);
+  }
+
+  /** Rock chips thrown up either side of the bit tip when a gem is eaten. */
+  private debris(x: number, y: number, n: number): void {
+    if (this.hooks.reduceMotion()) return;
+    const rock = layerColor(currentLayer(this.sim()).color);
+    for (let k = 0; k < n && this.chunks.length < 40; k++) {
+      const side = k % 2 === 0 ? -1 : 1;
+      this.chunks.push({
+        x, y, vx: side * (40 + Math.random() * 90), vy: -(60 + Math.random() * 90),
+        life: 0.5 + Math.random() * 0.4, color: Math.random() < 0.3 ? COLOR.dim : rock, size: 2 + Math.random() * 2.5,
+      });
+    }
+  }
+
   /** Body width: drill.look.bodyShare of the bay, plus growPerPart for each part built after the first. */
   private bodyWidth(s: SimState): number {
     const l = s.settings.drill.look;
-    return Math.min(LAYOUT.drill.w - 24, LAYOUT.drill.w * l.bodyShare + l.growPerPart * (s.drill.built.length - 1));
+    return Math.min(LAYOUT.drill.w - 120, LAYOUT.drill.w * l.bodyShare + l.growPerPart * (s.drill.built.length - 1));
+  }
+
+  /** The bay: the current layer's rock with strata that scroll up as the Drill digs, and the next layer rising near the floor. */
+  private drawBay(g: Phaser.GameObjects.Graphics, s: SimState): void {
+    const b = LAYOUT.drill;
+    const rock = layerColor(currentLayer(s).color);
+    g.fillStyle(COLOR.background).fillRect(b.x, b.y, b.w, b.h);
+    g.fillStyle(rock, 0.28).fillRect(b.x, b.y, b.w, b.h);
+    // Strata: wavy bands every 14 px, moving up with depth.
+    const gap = 14;
+    const off = this.scroll % gap;
+    const first = Math.floor(this.scroll / gap);
+    for (let k = 0; k * gap - off < b.h + gap; k++) {
+      const y = b.y + k * gap - off;
+      const n = first + k;
+      if (y < b.y - 4 || y > b.y + b.h) continue;
+      const w = 2 + 3 * hash01(n * 1.7);
+      g.lineStyle(1, rock, 0.35 + 0.3 * hash01(n));
+      let px = b.x;
+      let py = y;
+      for (let x = b.x + 20; x <= b.x + b.w; x += 20) {
+        const ny = Math.min(b.y + b.h, Math.max(b.y, y + Math.sin(x / 37 + n) * w));
+        g.lineBetween(px, Math.min(b.y + b.h, Math.max(b.y, py)), x, ny);
+        px = x;
+        py = ny;
+      }
+      // A few pebbles on the band.
+      for (let p = 0; p < 3; p++) {
+        const px2 = b.x + 10 + hash01(n * 3 + p) * (b.w - 20);
+        const py2 = y + 4 + hash01(n * 5 + p) * 6;
+        if (py2 > b.y + 2 && py2 < b.y + b.h - 2) g.fillStyle(rock, 0.55).fillCircle(px2, py2, 1 + hash01(n + p * 7) * 1.6);
+      }
+    }
+    // The next layer shows at the floor of the bay as this one runs out.
+    const layers = s.settings.drill.layers;
+    const next = layers[s.drill.layer + 1];
+    const near = Math.max(0, (layerProgress(s) - 0.8) / 0.2);
+    if (next && near > 0) {
+      const h = b.h * 0.45 * near;
+      g.fillStyle(layerColor(next.color), 0.35).fillRect(b.x, b.y + b.h - h, b.w, h);
+      g.lineStyle(1.5, layerColor(next.color), 0.7).lineBetween(b.x, b.y + b.h - h, b.x + b.w, b.y + b.h - h);
+    }
+    g.lineStyle(2, COLOR.rails).strokeRect(b.x, b.y, b.w, b.h);
   }
 
   private drawDrill(now: number): void {
@@ -238,17 +330,13 @@ export class DrillUi {
     const b = LAYOUT.drill;
     const l = s.settings.drill.look;
     g.clear();
-    // The bay: the current layer's rock, with a few strata lines.
-    const rock = layerColor(currentLayer(s).color);
-    g.fillStyle(COLOR.background).fillRect(b.x, b.y, b.w, b.h);
-    g.fillStyle(rock, 0.3).fillRect(b.x, b.y, b.w, b.h);
-    g.lineStyle(1, rock, 0.5);
-    for (let k = 1; k <= 3; k++) g.lineBetween(b.x, b.y + (b.h * k) / 4 + (k % 2) * 3, b.x + b.w, b.y + (b.h * k) / 4 - (k % 2) * 3);
-    g.lineStyle(2, COLOR.rails).strokeRect(b.x, b.y, b.w, b.h);
+    this.drawBay(g, s);
 
-    const cx = BELT_CX;
+    const reduce = this.hooks.reduceMotion();
+    const shake = reduce ? 0 : this.heat;
+    const cx = BELT_CX + Math.sin(now / 17) * 1.2 * shake;
     const bw = this.bodyWidth(s);
-    const top = b.y + 3;
+    const top = b.y + 6 + Math.sin(now / 23) * 0.8 * shake;
     const bh = l.bodyH;
     const bitY = top + bh;
     const off = drillOn(s) ? 1 : 0.4;
@@ -260,21 +348,48 @@ export class DrillUi {
       return -(1 - q * q) * 80;
     };
 
+    // The shaft: a dark hole under the bit, where the Drill is going.
+    g.fillStyle(COLOR.background, 0.7).fillPoints([
+      { x: cx - 26, y: bitY }, { x: cx + 26, y: bitY }, { x: cx + 18, y: b.y + b.h }, { x: cx - 18, y: b.y + b.h },
+    ], true);
+    // Chute from the foot of the belt into the intake.
+    g.fillStyle(COLOR.belt).fillPoints([
+      { x: LAYOUT.beltX - 2, y: b.y }, { x: LAYOUT.beltX + LAYOUT.beltW + 2, y: b.y },
+      { x: cx + 12, y: top + 4 }, { x: cx - 12, y: top + 4 },
+    ], true);
+
     // Thrusters behind the body.
     if (s.drill.thrusters) this.drawThrusters(g, s.drill.thrusters, cx, top, bw, dropOff(s.drill.thrusters), now, off, false, 1);
-    // Body and intake funnel.
-    g.fillStyle(COLOR.rails, off).fillRoundedRect(cx - bw / 2, top, bw, bh, 5);
-    g.lineStyle(2, COLOR.dim, off).strokeRoundedRect(cx - bw / 2, top, bw, bh, 5);
-    g.fillStyle(COLOR.belt).fillPoints([
-      { x: cx - 18, y: top }, { x: cx + 18, y: top }, { x: cx + 9, y: top + 12 }, { x: cx - 9, y: top + 12 },
-    ], true);
-    // Mounts: one bolt per part slot each side, more as parts are built.
-    for (let k = 0; k < s.drill.built.length + 1; k++) {
-      const mx = 14 + k * 12;
-      g.fillStyle(COLOR.dim, off).fillCircle(cx - bw / 2 + mx, top + bh - 7, 2.5).fillCircle(cx + bw / 2 - mx, top + bh - 7, 2.5);
-    }
-    // Bit.
+    // Bit (under the body, so the body covers its top).
     this.drawBit(g, s.drill.bit, cx, bitY + dropOff(s.drill.bit), off, false, 1);
+    // Body: shadow, plate, highlight, shade, hazard band, rivets.
+    const x0 = cx - bw / 2;
+    g.fillStyle(COLOR.background, 0.5 * off).fillRoundedRect(x0 + 2, top + 3, bw, bh, 6);
+    g.fillStyle(COLOR.rails, off).fillRoundedRect(x0, top, bw, bh, 6);
+    g.fillStyle(COLOR.dim, 0.35 * off).fillRoundedRect(x0 + 3, top + 2, bw - 6, 4, 2);
+    g.fillStyle(COLOR.background, 0.3 * off).fillRect(x0 + 3, top + bh - 8, bw - 6, 5);
+    const band = { y: top + bh - 8, h: 5 };
+    g.fillStyle(TIER_COLORS[2], 0.55 * off);
+    for (let x = x0 + 8; x < x0 + bw - 12; x += 10) {
+      g.fillPoints([{ x, y: band.y + band.h }, { x: x + 4, y: band.y }, { x: x + 8, y: band.y }, { x: x + 4, y: band.y + band.h }], true);
+    }
+    g.lineStyle(2, COLOR.dim, off).strokeRoundedRect(x0, top, bw, bh, 6);
+    for (const rx of [x0 + 7, x0 + bw - 7]) {
+      g.fillStyle(COLOR.dim, off).fillCircle(rx, top + 7, 2.2).fillCircle(rx, top + bh - 12, 2.2);
+    }
+    // Side plates: one per part built after the first, so the Drill bulks up as it grows.
+    for (let k = 1; k < s.drill.built.length; k++) {
+      const px = 14 + (k - 1) * 10;
+      g.fillStyle(COLOR.belt, off).fillRect(x0 + px, top + 9, 6, bh - 19).fillRect(x0 + bw - px - 6, top + 9, 6, bh - 19);
+    }
+    // Core: a round window that glows in the colour of the last gem eaten, brighter while it eats.
+    const glow = TIER_COLORS[this.lastTier] ?? COLOR.accent;
+    g.fillStyle(COLOR.background, off).fillCircle(cx, top + bh / 2 - 1, 9);
+    g.fillStyle(glow, (0.25 + 0.75 * this.heat) * off).fillCircle(cx, top + bh / 2 - 1, 6.5);
+    g.fillStyle(COLOR.text, 0.6 * this.heat * off).fillCircle(cx - 2, top + bh / 2 - 3, 2);
+    g.lineStyle(2, COLOR.dim, off).strokeCircle(cx, top + bh / 2 - 1, 9);
+    // Intake mouth on top.
+    g.fillStyle(COLOR.background, off).fillRoundedRect(cx - 14, top - 2, 28, 6, 2);
     // Ghost of the part being built: an outline that fills in as its gems arrive.
     const id = s.drill.building;
     if (id) {
@@ -282,66 +397,104 @@ export class DrillUi {
       if (partSpec(s, id).slot === 'bit') this.drawBit(g, id, cx, bitY, 1, true, frac);
       else this.drawThrusters(g, id, cx, top, bw, 0, now, 1, true, frac);
     }
+    // Rock chips.
+    for (const c of this.chunks) g.fillStyle(c.color, Math.min(1, c.life * 2)).fillRect(c.x, c.y, c.size, c.size);
   }
 
-  /** A bit under the body. Spiral: a long thin cone. Crusher: a wide toothed drum. */
+  /** A bit under the body. Spiral: a long thin cone with turning grooves. Crusher: a wide toothed drum that rolls. */
   private drawBit(g: Phaser.GameObjects.Graphics, id: PartId, cx: number, y0: number, alpha: number, ghost: boolean, frac: number): void {
     const fill = ghost ? 0.1 + 0.6 * frac : alpha;
-    const color = ghost ? COLOR.accent : COLOR.text;
     const edge = ghost ? COLOR.accent : COLOR.dim;
     const spin = this.spin;
+    const bottom = LAYOUT.drill.y + LAYOUT.drill.h - 3;
     if (id === 'spiral') {
-      const pts = [{ x: cx - 14, y: y0 }, { x: cx + 14, y: y0 }, { x: cx, y: y0 + 32 }];
-      g.fillStyle(ghost ? color : TIER_COLORS[0], fill).fillPoints(pts, true);
-      g.lineStyle(ghost ? 2 : 1.5, edge, ghost ? 0.9 : alpha).strokePoints(pts, true);
-      if (!ghost) {
-        // Spiral grooves, turning as the Drill eats.
-        g.lineStyle(1.5, COLOR.rails, alpha);
-        for (let k = 0; k < 4; k++) {
-          const t = ((k + (spin % 4) / 4) / 4) * 0.9 + 0.05;
-          const yy = y0 + t * 32;
-          const half = 14 * (1 - t);
-          g.lineBetween(cx - half, yy, cx + half, yy + 3);
-        }
+      const h = Math.min(44, bottom - y0);
+      const hw = 16;
+      const tip = { x: cx, y: y0 + h };
+      if (ghost) {
+        const pts = [{ x: cx - hw, y: y0 }, { x: cx + hw, y: y0 }, tip];
+        g.fillStyle(COLOR.accent, fill).fillPoints(pts, true);
+        g.lineStyle(2, edge, 0.9).strokePoints(pts, true);
+        return;
       }
+      // Lit left half, shaded right half.
+      g.fillStyle(TIER_COLORS[0], alpha).fillPoints([{ x: cx - hw, y: y0 }, { x: cx, y: y0 }, tip], true);
+      g.fillStyle(COLOR.dim, alpha).fillPoints([{ x: cx, y: y0 }, { x: cx + hw, y: y0 }, tip], true);
+      // Helical grooves sliding down the cone as it turns.
+      g.lineStyle(2, COLOR.rails, alpha);
+      const n = 5;
+      for (let k = 0; k < n; k++) {
+        const t = ((k + (spin % 1)) / n) * 0.92;
+        const yy = y0 + t * h;
+        const half = hw * (1 - t);
+        g.lineBetween(cx - half, yy, cx + half, yy + 4 * (1 - t));
+      }
+      g.lineStyle(1.5, COLOR.rails, alpha).strokePoints([{ x: cx - hw, y: y0 }, { x: cx + hw, y: y0 }, tip], true);
       return;
     }
     // Crusher drum with teeth.
-    const w = 120;
-    g.fillStyle(ghost ? color : TIER_COLORS[1], fill).fillRect(cx - w / 2, y0 + 2, w, 18);
-    g.lineStyle(ghost ? 2 : 1.5, edge, ghost ? 0.9 : alpha).strokeRect(cx - w / 2, y0 + 2, w, 18);
-    const step = 12;
-    const shift = ghost ? 0 : (spin * 3) % step;
-    for (let x = cx - w / 2 + shift; x + step <= cx + w / 2 + 0.01; x += step) {
-      const pts = [{ x, y: y0 + 20 }, { x: x + step, y: y0 + 20 }, { x: x + step / 2, y: y0 + 30 }];
-      g.fillStyle(ghost ? color : TIER_COLORS[0], ghost ? fill : alpha).fillPoints(pts, true);
-      if (ghost) g.lineStyle(1, edge, 0.9).strokePoints(pts, true);
+    const w = 128;
+    const dh = 20;
+    if (ghost) {
+      g.fillStyle(COLOR.accent, fill).fillRect(cx - w / 2, y0 + 2, w, dh);
+      g.lineStyle(2, edge, 0.9).strokeRect(cx - w / 2, y0 + 2, w, dh);
+      return;
     }
-    if (!ghost) g.lineStyle(2, COLOR.rails, alpha).lineBetween(cx - w / 2, y0 + 11, cx + w / 2, y0 + 11);
+    g.fillStyle(TIER_COLORS[1], alpha).fillRoundedRect(cx - w / 2, y0 + 2, w, dh, 4);
+    g.fillStyle(COLOR.text, 0.25 * alpha).fillRect(cx - w / 2 + 4, y0 + 4, w - 8, 3);
+    g.fillStyle(COLOR.background, 0.3 * alpha).fillRect(cx - w / 2 + 4, y0 + dh - 3, w - 8, 3);
+    // Ribs rolling across the drum.
+    const step = 12;
+    const shift = (spin * step) % step;
+    g.lineStyle(2, FURNACE_DARK, 0.6 * alpha);
+    for (let x = cx - w / 2 + shift; x < cx + w / 2; x += step) g.lineBetween(x, y0 + 3, x, y0 + dh + 1);
+    for (let x = cx - w / 2 + shift; x + step <= cx + w / 2 + 0.01; x += step) {
+      const pts = [{ x, y: y0 + dh + 2 }, { x: x + step, y: y0 + dh + 2 }, { x: x + step / 2, y: Math.min(bottom, y0 + dh + 14) }];
+      g.fillStyle(TIER_COLORS[0], alpha).fillPoints(pts, true);
+      g.lineStyle(1, COLOR.dim, alpha).strokePoints(pts, true);
+    }
+    // End caps.
+    g.fillStyle(COLOR.rails, alpha).fillRoundedRect(cx - w / 2 - 6, y0, 8, dh + 4, 2).fillRoundedRect(cx + w / 2 - 2, y0, 8, dh + 4, 2);
+    g.lineStyle(1.5, COLOR.dim, alpha).strokeRoundedRect(cx - w / 2, y0 + 2, w, dh, 4);
   }
 
-  /** Ember Thrusters: a nozzle each side of the body with an orange flame jet. */
+  /** Ember Thrusters: an angled nozzle each side of the body with a layered flame jet that roars while the Drill eats. */
   private drawThrusters(
     g: Phaser.GameObjects.Graphics, _id: PartId, cx: number, top: number, bw: number, dy: number, now: number,
     alpha: number, ghost: boolean, frac: number,
   ): void {
-    const y = top + 6 + dy;
+    const y = top + 4 + dy;
+    const nw = 18;
+    const nh = 20;
     for (const side of [-1, 1]) {
-      const nx = side < 0 ? cx - bw / 2 - 14 : cx + bw / 2;
+      const nx = side < 0 ? cx - bw / 2 - nw + 2 : cx + bw / 2 - 2;
       if (ghost) {
-        g.fillStyle(COLOR.accent, 0.1 + 0.6 * frac).fillRect(nx, y, 14, 16);
-        g.lineStyle(2, COLOR.accent, 0.9).strokeRect(nx, y, 14, 16);
+        g.fillStyle(COLOR.accent, 0.1 + 0.6 * frac).fillRect(nx, y, nw, nh);
+        g.lineStyle(2, COLOR.accent, 0.9).strokeRect(nx, y, nw, nh);
         continue;
       }
-      g.fillStyle(COLOR.dim, alpha).fillRect(nx, y, 14, 16);
-      g.lineStyle(1, COLOR.rails, alpha).strokeRect(nx, y, 14, 16);
-      // Flame: points outward and down, flickering.
+      // Bracket, nozzle with a bright rim.
+      g.fillStyle(COLOR.belt, alpha).fillRect(side < 0 ? nx + nw - 4 : nx, y + 4, 4, nh - 8);
+      g.fillStyle(COLOR.rails, alpha).fillRoundedRect(nx, y, nw, nh, 4);
+      g.fillStyle(COLOR.dim, 0.4 * alpha).fillRect(nx + 2, y + 2, nw - 4, 3);
+      g.lineStyle(1.5, COLOR.dim, alpha).strokeRoundedRect(nx, y, nw, nh, 4);
+      const mouthX = side < 0 ? nx : nx + nw;
+      g.fillStyle(FLAME, alpha).fillRect(side < 0 ? mouthX - 2 : mouthX, y + 4, 2, nh - 8);
+      // Flame: outward and down, three layers, longer while hot.
       const flick = this.hooks.reduceMotion() ? 0 : Math.sin(now / 45 + side) * 4 + Math.sin(now / 23) * 2;
-      const base = side < 0 ? nx : nx + 14;
-      const len = 26 + flick;
-      const tip = { x: base + side * len, y: y + 20 };
-      g.fillStyle(FLAME, alpha * 0.9).fillPoints([{ x: base, y }, { x: base, y: y + 16 }, tip], true);
-      g.fillStyle(FLAME_CORE, alpha).fillPoints([{ x: base, y: y + 4 }, { x: base, y: y + 12 }, { x: base + side * len * 0.55, y: y + 13 }], true);
+      const len = 22 + 18 * this.heat + flick;
+      const my = y + nh / 2;
+      const jet = (scale: number, color: number, a: number) => {
+        const L = len * scale;
+        const half = (nh / 2 - 3) * scale;
+        g.fillStyle(color, a * alpha).fillPoints([
+          { x: mouthX, y: my - half }, { x: mouthX + side * L * 0.6, y: my - half * 0.6 + L * 0.25 },
+          { x: mouthX + side * L, y: my + L * 0.55 }, { x: mouthX + side * L * 0.45, y: my + half + L * 0.2 }, { x: mouthX, y: my + half },
+        ], true);
+      };
+      jet(1, FLAME, 0.85);
+      jet(0.65, FLAME_CORE, 0.95);
+      jet(0.3, COLOR.text, 0.8);
     }
   }
 

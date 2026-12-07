@@ -51,7 +51,7 @@
     "look": {
       "bodyShare": 0.4,
       "growPerPart": 40,
-      "bodyH": 28,
+      "bodyH": 30,
       "dropMs": 1000,
       "slowMoScale": 0.25,
       "shakeMs": 250,
@@ -59,7 +59,13 @@
       "flashMs": 350,
       "clankHz": 110,
       "clankMs": 220,
-      "eatSparks": 6
+      "eatSparks": 6,
+      "debris": 6,
+      "heatPerGem": 0.35,
+      "heatDecay": 0.6,
+      "spinIdle": 0.15,
+      "spinHot": 2.5,
+      "scrollPxPerMetre": 20
     }
   },
   "smelter": {
