@@ -10,10 +10,16 @@ export type ShopTab = 'Miners' | 'Belt' | 'Machines';
 export type BuyMode = 1 | 'bulk' | 'max';
 
 export const TABS: ShopTab[] = ['Miners', 'Belt', 'Machines'];
+/** Upgrades the shop shows: D1 hides the Compactor (legacy.compactor). */
+export function shownUpgrades(s: SimState) {
+  return UPGRADES.filter((u) => u.id !== 'compactors' || s.settings.legacy.compactor);
+}
+
 export const UPGRADES: { id: UpgradeId; tab: ShopTab; name: string }[] = [
   { id: 'miners', tab: 'Miners', name: 'Miners' },
   { id: 'minerSpeed', tab: 'Miners', name: 'Miner speed' },
-  { id: 'deepDrill', tab: 'Miners', name: 'Deep Drill' },
+  // D1: renamed on screen so it isn't mistaken for the Great Drill (same upgrade, same id and numbers).
+  { id: 'deepDrill', tab: 'Miners', name: 'Sharper Picks' },
   { id: 'beltSpeed', tab: 'Belt', name: 'Belt speed' },
   { id: 'tierUnlock', tab: 'Belt', name: 'Unlock tier' },
   { id: 'smelters', tab: 'Machines', name: 'Smelters' },
@@ -50,8 +56,10 @@ export function maxLevel(s: SimState, id: UpgradeId): number {
   switch (id) {
     case 'miners': return st.minerCountMax - st.minerCountStart - cardMiners(s);
     case 'smelters': return smeltersMax(s) - st.smelter.start;
-    case 'tierUnlock': return st.cost.tierUnlock.length;
-    case 'compactors': return st.compactor.max;
+    // D1 hides Prism and Starstone (legacy.aboveDiamond): unlocks stop at diamond.
+    case 'tierUnlock': return st.legacy.aboveDiamond ? st.cost.tierUnlock.length
+      : Math.min(st.cost.tierUnlock.length, st.diamondTier - st.tierCapStart);
+    case 'compactors': return st.legacy.compactor ? st.compactor.max : 0;
     case 'deepDrill': return Infinity;
     case 'smeltSpeed': return st.smelter.speedLevels;
     case 'beltSpeed': {

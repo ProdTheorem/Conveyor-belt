@@ -27,6 +27,8 @@ import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } fr
 import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
 import { SEAL_UPGRADES, SealUpgradeId, buySeal, canBuySeal, describeSeal, sealCost, sealLevel, sealMaxLevel, sealMaxed, setAutoReroll } from '../sim/seals';
 import { OrdersUi } from './ordersUi';
+import { DrillUi, layerColor } from './drillUi';
+import { currentLayer, layerProgress, layerStart } from '../sim/drill';
 
 const SMELTER_COLOR = COLOR.accent;
 /** Furnace glow while a batch smelts. */
@@ -43,8 +45,8 @@ const BTN = COLOR.belt;
 const BTN_ON = COLOR.accent;
 /** Fill alpha of a selected button (accent). */
 const BTN_ON_ALPHA = 0.45;
-/** Return heap: the floor right of the Vault. */
-const HEAP = { x: 690, y: 600, w: 250, floorY: 716 };
+/** Return heap: the floor right of the Drill's bay (D1), left of the shop. */
+const HEAP = { x: 846, y: 600, w: 108, floorY: 716 };
 const NUGGET = TIER_COLORS[2];
 /** Golden-ratio hash in 0..1 for a stable, irregular heap. */
 const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -54,6 +56,8 @@ const GEODE = { x: LAYOUT.beltX + LAYOUT.beltW / 2, y: (LAYOUT.slotY0 + LAYOUT.v
 
 /** Card progress bar in the top bar. */
 const PROG = { x: 740, w: 200 };
+/** Depth readout and layer bar in the top bar (D1, where the diamond counter was). */
+const DEPTH = { x: 300, w: 230 };
 
 /** Shop tabs on screen: the upgrade tabs, then the Seals tab (M16), paid in Seals. */
 type UiTab = ShopTab | 'Seals';
@@ -82,8 +86,8 @@ interface ShopRow {
 }
 
 /** Width of one shop tab button: the tabs share the row, 4 px apart. */
-function tabWidth(w: number): number {
-  return (w - 4 * (UI_TABS.length - 1)) / UI_TABS.length;
+function tabWidth(w: number, n: number): number {
+  return (w - 4 * (n - 1)) / n;
 }
 
 export class MainScene extends Phaser.Scene {
@@ -131,7 +135,15 @@ export class MainScene extends Phaser.Scene {
   private rerollSwitch!: Phaser.GameObjects.Text;
   private sealNote!: Phaser.GameObjects.Text;
   private helpText!: Phaser.GameObjects.Text;
-  private ordersUi!: OrdersUi;
+  /** Hidden in D1 (legacy.orders / legacy.nugget off): not built at all. */
+  private ordersUi?: OrdersUi;
+  /** Shop tabs shown: the Seals tab only with legacy.seals. */
+  private tabs: UiTab[] = [...TABS];
+  /** The Great Drill (D1), its top-bar depth readout, and the slow motion of a part landing. */
+  private drillUi!: DrillUi;
+  private depthText!: Phaser.GameObjects.Text;
+  private depthBar!: Phaser.GameObjects.Graphics;
+  private drillSlowUntil = 0;
   private modeButtons: { mode: BuyMode; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
   private blockedText!: Phaser.GameObjects.Text;
   private panel?: TestPanel;
@@ -170,7 +182,7 @@ export class MainScene extends Phaser.Scene {
   };
   /** M15: onboarding guide, Geode Nugget, and the charms line in the shop column. */
   private guide!: GuideUi;
-  private nuggetUi!: NuggetUi;
+  private nuggetUi?: NuggetUi;
   private charmLine!: Phaser.GameObjects.Text;
 
   private smeltBtn!: { box: Phaser.GameObjects.Container; glow: Phaser.GameObjects.Graphics; text: Phaser.GameObjects.Text };
@@ -235,15 +247,25 @@ export class MainScene extends Phaser.Scene {
     this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.topBarH, COLOR.rings).setOrigin(0);
     this.coinsText = this.add.text(LAYOUT.width / 2, 10, '', { ...NUM, fontSize: '22px' }).setOrigin(0.5, 0);
     this.rateText = this.add.text(LAYOUT.width / 2, 36, '', { ...NUM, fontSize: '13px', color: CSS.dim }).setOrigin(0.5, 0);
-    // Goal counter (left of the coins, clear of the test panel)
-    this.goalTextObj = this.add.text(300, 20, '', { ...NUM, fontSize: '15px', color: TIER_CSS[4] });
+    // Goal counter (left of the coins, clear of the test panel). D1 hides it (legacy.goalCounter) for the Drill's depth.
+    this.goalTextObj = this.add.text(300, 20, '', { ...NUM, fontSize: '15px', color: TIER_CSS[4] })
+      .setVisible(this.sim.settings.legacy.goalCounter);
+    this.depthText = this.add.text(DEPTH.x, 12, '', { ...NUM, fontSize: '15px' }).setVisible(!this.sim.settings.legacy.goalCounter);
+    this.depthBar = this.add.graphics();
     // In-game name (stays until Oscar picks a new one)
     this.add.text(16, 18, 'Motherlode Express', { ...FONT, fontSize: '17px', fontStyle: '500', color: CSS.accent });
 
-    // Vault label
-    const v = LAYOUT.vault;
-    this.world(this.add.text(v.x + v.w / 2, v.y + v.h / 2, 'VAULT', { ...FONT, fontSize: '14px', fontStyle: '500', color: CSS.background })
-      .setOrigin(0.5).setDepth(1));
+    // The Great Drill (D1) replaces the Vault at the foot of the belt.
+    this.drillUi = new DrillUi(this, (o) => this.world(o), () => this.sim, {
+      save: () => void this.save(),
+      sparks: (x, y, tier, n) => {
+        this.sparks.particleTint = TIER_COLORS[tier];
+        this.sparks.emitParticleAt(x, y, n);
+      },
+      clank: () => this.clankSound(),
+      slowMo: (ms) => { this.drillSlowUntil = performance.now() + ms; },
+      reduceMotion: () => this.prefs.reduceMotion,
+    });
 
     // Card progress (top bar, right of the coins)
     this.progress = {
@@ -261,13 +283,13 @@ export class MainScene extends Phaser.Scene {
     this.createSmelt();
     this.createVeins();
     this.guide = new GuideUi(this, () => this.sim, () => void this.save());
-    this.nuggetUi = new NuggetUi(this, (o) => this.world(o), () => this.sim, (x, y) => {
+    if (this.sim.settings.legacy.nugget) this.nuggetUi = new NuggetUi(this, (o) => this.world(o), () => this.sim, (x, y) => {
       this.sparks.particleTint = TIER_COLORS[2];
       this.sparks.emitParticleAt(x, y, this.sim.settings.juice.sparks[2]);
       void this.save();
     });
-    // M16: order cards beside the Vault (UI camera: they don't zoom with Depth).
-    this.ordersUi = new OrdersUi(this, () => this.sim, (x, y, tier) => {
+    // M16: order cards beside the Vault (UI camera: they don't zoom with Depth). Hidden in D1.
+    if (this.sim.settings.legacy.orders) this.ordersUi = new OrdersUi(this, () => this.sim, (x, y, tier) => {
       // Sparks live in the world (zoomed) camera; the cards are on the UI camera.
       const at = this.toWorld(x, y);
       this.sparks.particleTint = TIER_COLORS[tier];
@@ -351,8 +373,9 @@ export class MainScene extends Phaser.Scene {
     });
 
     // Tabs
-    const tw = tabWidth(w);
-    UI_TABS.forEach((tab, i) => {
+    this.tabs = this.sim.settings.legacy.seals ? [...UI_TABS] : [...TABS];
+    const tw = tabWidth(w, this.tabs.length);
+    this.tabs.forEach((tab, i) => {
       const bx = x0 + i * (tw + 4);
       const bg = this.add.rectangle(bx, 104, tw, 30, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
@@ -413,8 +436,11 @@ export class MainScene extends Phaser.Scene {
     this.sealNote = this.add.text(x0, swY + 36, '', { ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w } });
 
     this.blockedText = this.add.text(x0, 400, '', { ...FONT, fontSize: '13px' });
-    this.helpText = this.add.text(x0, 430, 'Drag smelters beside the belt and Compactors onto it (not at rocks). Right-click one to put it back. ' +
-      'Click a smelter to change what it smelts; click a Compactor to change its tier.', {
+    this.helpText = this.add.text(x0, 430, this.sim.settings.legacy.compactor
+      ? 'Drag smelters beside the belt and Compactors onto it (not at rocks). Right-click one to put it back. ' +
+        'Click a smelter to change what it smelts; click a Compactor to change its tier.'
+      : 'Drag smelters beside the belt. Right-click one to put it back. Click a smelter to change what it smelts. ' +
+        'Gems reaching the Drill dig; what it can\'t eat sells for coins.', {
       ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
     });
     // Crystal Charms (M15): what each slot holds. Swaps happen on the card overlay.
@@ -437,8 +463,8 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const x0 = LAYOUT.shop.x + 16;
     const w = LAYOUT.shop.w - 32;
-    const tw = tabWidth(w);
-    const tab = (t: ShopTab): Rect => ({ x: x0 + UI_TABS.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
+    const tw = tabWidth(w, this.tabs.length);
+    const tab = (t: ShopTab): Rect => ({ x: x0 + this.tabs.indexOf(t) * (tw + 4), y: 104, w: tw, h: 30 });
     const row = (id: UpgradeId): Rect => {
       const u = UPGRADES.find((x) => x.id === id)!;
       const k = UPGRADES.filter((x) => x.tab === u.tab).indexOf(u);
@@ -481,7 +507,7 @@ export class MainScene extends Phaser.Scene {
     for (const m of this.modeButtons) { m.bg.setVisible(!seals); m.text.setVisible(!seals); }
     this.blockedText.setVisible(!seals);
     this.helpText.setVisible(!seals);
-    this.charmLine.setVisible(!seals);
+    this.charmLine.setVisible(!seals && s.settings.legacy.charms);
     this.rerollSwitch.setVisible(seals);
     this.sealNote.setVisible(seals);
     for (const r of this.sealRows) {
@@ -514,7 +540,7 @@ export class MainScene extends Phaser.Scene {
       if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
     }
     for (const r of this.shopRows) {
-      const show = r.tab === this.shopTab;
+      const show = r.tab === this.shopTab && (r.id !== 'compactors' || s.settings.legacy.compactor);
       r.box.setVisible(show);
       if (!show) continue;
       const name = UPGRADES.find((u) => u.id === r.id)!.name;
@@ -615,16 +641,16 @@ export class MainScene extends Phaser.Scene {
   /** Return heap (M11): the offline pile lies on the floor beside the Vault. One click sweeps it in. */
   private createHeap(): void {
     const gfx = this.world(this.add.graphics().setDepth(2));
-    const label = this.world(this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 56, '', {
-      ...FONT, fontSize: '13px', align: 'center', lineSpacing: 3,
-    }).setOrigin(0.5, 0).setDepth(2).setVisible(false));
-    const zone = this.world(this.add.zone(HEAP.x, HEAP.y - 56, HEAP.w, HEAP.floorY - HEAP.y + 56).setOrigin(0)
+    const label = this.world(this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 8, '', {
+      ...FONT, fontSize: '12px', align: 'center', lineSpacing: 2, wordWrap: { width: HEAP.w + 4 },
+    }).setOrigin(0.5, 1).setDepth(2).setVisible(false));
+    const zone = this.world(this.add.zone(HEAP.x, HEAP.y - 150, HEAP.w, HEAP.floorY - HEAP.y + 150).setOrigin(0)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown() || !this.sim.pendingOffline) return;
         const from = this.heapNuggets();
         const r = collectOffline(this.sim);
-        if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, +${formatNumber(r.diamonds)} diamonds`);
+        if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, Drill +${r.metres.toFixed(1)} m (depth ${this.sim.drill.depth.toFixed(1)} m)`);
         if (!this.prefs.reduceMotion) this.sweep = { start: this.time.now, from };
         void this.save();
       }));
@@ -671,10 +697,19 @@ export class MainScene extends Phaser.Scene {
     this.heap.label.setVisible(r !== null);
     if (r) {
       const capped = r.paidSeconds < r.awaySeconds;
+      const s = this.sim;
+      const layer = currentLayer(s);
+      const pctNow = Math.round(layerProgress(s) * 100);
+      const floor = layer.end;
+      const start = layerStart(s);
+      const after = Math.min(floor, s.drill.depth + r.metres);
+      const pctAfter = Math.round(((after - start) / Math.max(1e-9, floor - start)) * 100);
       this.heap.label.setText([
-        `Away ${formatDuration(r.awaySeconds)}${capped ? ` (paid ${formatDuration(r.paidSeconds)}, cap ${formatDuration(offlineCapSeconds(this.sim))})` : ''}`,
-        `+${formatNumber(r.coins)} coins  +${formatNumber(r.diamonds)} diamonds`,
-        'Click the heap to sweep it in',
+        `Away ${formatDuration(r.awaySeconds)}${capped ? ` (paid ${formatDuration(r.paidSeconds)}, cap ${formatDuration(offlineCapSeconds(s))})` : ''}`,
+        `+${formatNumber(r.coins)} coins`,
+        `Your Drill dug ${r.metres.toFixed(1)} m deeper`,
+        `${layer.name} ${pctNow}% → ${pctAfter}%${after >= floor ? ' (at the floor: the next gem breaks it)' : ''}`,
+        'Click to sweep it in',
       ]);
       const glow = this.prefs.reduceMotion ? 0.35 : 0.25 + 0.15 * Math.sin(this.time.now / 250);
       g.fillStyle(NUGGET, glow * 0.4).fillEllipse(HEAP.x + HEAP.w / 2, HEAP.floorY - 4, HEAP.w * 0.8, 14);
@@ -685,9 +720,9 @@ export class MainScene extends Phaser.Scene {
       const p = (this.time.now - this.sweep.start) / this.sim.settings.heap.sweepMs;
       if (p >= 1) this.sweep = null;
       else {
-        const v = LAYOUT.vault;
-        const tx = v.x + v.w / 2;
-        const ty = v.y + v.h / 2;
+        const v = LAYOUT.drill;
+        const tx = LAYOUT.beltX + LAYOUT.beltW / 2;
+        const ty = v.y + 8;
         this.sweep.from.forEach((f, i) => {
           const q = Math.min(1, Math.max(0, p * 1.4 - (i / this.sweep!.from.length) * 0.4));
           const e = q * q;
@@ -737,6 +772,9 @@ export class MainScene extends Phaser.Scene {
       ...FONT, fontSize: '14px', color: CSS.dim,
     }).setOrigin(0.5, 0);
     root.add(charmTitle);
+    // D1 hides the charms (legacy.charms).
+    const showCharms = this.sim.settings.legacy.charms;
+    charmTitle.setVisible(showCharms);
     const charms = [];
     for (let i = 0; i < n; i++) {
       const x = x0 + i * (cw + gap);
@@ -755,6 +793,7 @@ export class MainScene extends Phaser.Scene {
         ...FONT, fontSize: '13px', align: 'center', wordWrap: { width: cw - 20 }, color: CSS.text,
       }).setOrigin(0.5, 0);
       root.add([bg, name, text]);
+      for (const o of [bg, name, text]) o.setVisible(showCharms);
       charms.push({ bg, name, text });
     }
     this.cardUi = { root, title, cards, charms };
@@ -779,7 +818,7 @@ export class MainScene extends Phaser.Scene {
       c.level.setText(`Owned ${lv}/${s.settings.cards[id].max}`);
     });
     const swap = canSwapCharms(s);
-    this.cardUi.charms.forEach((c, k) => {
+    if (s.settings.legacy.charms) this.cardUi.charms.forEach((c, k) => {
       const open = k < s.charmSlotsOpen;
       c.bg.input!.enabled = open && swap;
       c.bg.setAlpha(open ? 1 : 0.4);
@@ -864,6 +903,15 @@ export class MainScene extends Phaser.Scene {
   /** Smelt Down button and confirm dialog. Returns true while the dialog is up (the game pauses). */
   private updateSmelt(): boolean {
     const s = this.sim;
+    // D1 hides Smelt Down and its blueprint button (legacy.smeltDown).
+    const shown = s.settings.legacy.smeltDown;
+    this.smeltBtn.box.setVisible(shown);
+    if (!shown) {
+      this.blueprintBtn.box.setVisible(false);
+      this.smeltOpen = false;
+      this.smeltUi.root.setVisible(false);
+      return false;
+    }
     const ok = canSmelt(s);
     const need = smeltThreshold(s);
     const w = LAYOUT.shop.w - 32;
@@ -1258,6 +1306,8 @@ export class MainScene extends Phaser.Scene {
 
   /** Visual time scale now: slowMoScale through most of the moment, easing back to 1 at its end. */
   private visualScale(): number {
+    // D1: a Drill part landing plays in slow motion.
+    if (performance.now() < this.drillSlowUntil) return this.sim.settings.drill.look.slowMoScale;
     if (!this.moment) return 1;
     const dm = this.sim.settings.diamondMoment;
     const p = (performance.now() - this.moment.start) / dm.slowMoMs;
@@ -1285,6 +1335,41 @@ export class MainScene extends Phaser.Scene {
     g.lineStyle(dm.ringWidth, COLOR.text, 0.9 * a).strokeCircle(cx, cy, r);
     this.momentText.setText(this.moment.text).setVisible(true)
       .setAlpha(Math.min(1, a * 2)).setScale(1 + 0.15 * (1 - Math.pow(1 - p, 2)));
+  }
+
+  /** Top bar (D1): "Depth 1,234 m · Granite" and a thin bar for the current layer, in its colour. */
+  private updateDepth(): void {
+    const s = this.sim;
+    const d = s.drill.depth;
+    const layer = currentLayer(s);
+    this.depthText.setText(`Depth ${d < 1000 ? d.toFixed(1) : withCommas(d)} m · ${layer.name}`);
+    const g = this.depthBar;
+    g.clear();
+    if (s.settings.legacy.goalCounter) return;
+    g.fillStyle(COLOR.belt).fillRect(DEPTH.x, 36, DEPTH.w, 5);
+    g.fillStyle(layerColor(layer.color)).fillRect(DEPTH.x, 36, DEPTH.w * layerProgress(s), 5);
+  }
+
+  /** A part lands on the Drill (D1): a low metallic clank, well under the pop. */
+  private clankSound(): void {
+    const ctx = (this.sound as Phaser.Sound.WebAudioSoundManager).context;
+    const l = this.sim.settings.drill.look;
+    console.log(`drill: clank ${l.clankHz} Hz`);
+    if (!ctx || ctx.state !== 'running' || this.prefs.muted || this.prefs.volume <= 0) return;
+    const t0 = ctx.currentTime;
+    const dur = l.clankMs / 1000;
+    for (const [type, mul, vol] of [['square', 1, 0.12], ['triangle', 2.7, 0.18]] as const) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(l.clankHz * mul, t0);
+      osc.frequency.exponentialRampToValueAtTime(l.clankHz * mul * 0.6, t0 + dur);
+      gain.gain.setValueAtTime(vol * this.prefs.volume, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur);
+    }
   }
 
   private popSound(hz: number): void {
@@ -1338,13 +1423,15 @@ export class MainScene extends Phaser.Scene {
     this.coinsText.setText(`${formatNumber(s.coins)} coins`);
     this.rateText.setText(`${formatNumber(coinsPerSecond(s) * s.gameSpeed)} coins/s`);
     this.goalTextObj.setText(goalText(s.diamondsSold, s.settings.goalDiamonds));
+    this.updateDepth();
+    this.drillUi.update(this.time.now);
 
     this.updateShop();
     this.updateHeap();
     this.updateProgress();
     this.updateCharmLine();
-    this.nuggetUi.update(this.time.now, this.prefs.reduceMotion);
-    this.ordersUi.update(this.time.now, this.prefs.reduceMotion);
+    this.nuggetUi?.update(this.time.now, this.prefs.reduceMotion);
+    this.ordersUi?.update(this.time.now, this.prefs.reduceMotion);
     this.guide.update(this.time.now, (step) => this.guideTarget(step), this.shopTab, picking || smelting || s.pendingOffline !== null,
       this.prefs.reduceMotion);
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
@@ -1431,10 +1518,7 @@ export class MainScene extends Phaser.Scene {
     g.lineBetween(LAYOUT.beltX - 1, top, LAYOUT.beltX - 1, bottom);
     g.lineBetween(LAYOUT.beltX + LAYOUT.beltW + 1, top, LAYOUT.beltX + LAYOUT.beltW + 1, bottom);
 
-    // Vault
-    const v = LAYOUT.vault;
-    g.fillStyle(TIER_COLORS[2]);
-    g.fillRoundedRect(v.x, v.y, v.w, v.h, 6);
+    // The Vault is gone (D1): the Drill's bay is drawn by DrillUi.
 
     // Miners: body + progress bar; brighter when holding an item.
     for (const m of s.miners) {

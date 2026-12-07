@@ -2,7 +2,7 @@
 import Phaser from 'phaser';
 import type { MainScene } from './MainScene';
 import {
-  TIER_NAMES, addDebugCoins, beltSpeed, coinsPerSecond, diamondsPerSecond, minerRate, minersBlocked, smeltSeconds,
+  TIER_NAMES, addDebugCoins, beltSpeed, coinsPerSecond, minerRate, minersBlocked, smeltSeconds,
   spawnItem,
 } from '../sim/sim';
 import {
@@ -11,6 +11,7 @@ import {
 import { snapshot, loadSnapshot } from '../sim/snapshot';
 import { formatNumber } from '../sim/format';
 import { offlineCapSeconds, offlineCoinRate } from '../sim/offline';
+import { burnRate, drillMaxed, drillStarved, gemsEatenPerSecond, metresPerSecond, offlineMetresRate } from '../sim/drill';
 import { LAYOUT } from './layout';
 import { COLOR, CSS, FONT_NUM, TIER_CSS } from './palette';
 
@@ -22,7 +23,7 @@ const BTN_ON_ALPHA = 0.45;
 const W = LAYOUT.testPanel.w;
 const X0 = 12;
 const ROW_H = 30;
-const LIST_TOP = 404;
+const LIST_TOP = 418;
 const TRACK_W = W - 2 * X0;
 
 interface SliderRow {
@@ -58,6 +59,7 @@ export class TestPanel {
   private fpsSamples: number[] = [];
   private resetBtn!: { bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text };
   private resetArmed = false;
+  private drillBtn!: { bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text };
 
   constructor(private scene: MainScene) {
     const sc = scene;
@@ -103,9 +105,14 @@ export class TestPanel {
       this.button(x, 154, bw, 26, `Load ${n}`, () => void this.loadSnapshot(n));
     }
 
-    // Export + defaults
-    this.button(X0, 186, 160, 26, 'Export settings', () => void this.exportSettings());
-    this.button(X0 + 166, 186, TRACK_W - 166, 26, 'Defaults', () => {
+    // Export + defaults + the Drill switch (D1: with the Drill off everything sells, for the coins/s baseline)
+    this.button(X0, 186, 104, 26, 'Export', () => void this.exportSettings());
+    this.drillBtn = this.button(X0 + 108, 186, 72, 26, '', () => {
+      const st = this.scene.sim.settings;
+      st.drill.enabled = !st.drill.enabled;
+      this.say(`Drill ${st.drill.enabled ? 'on' : 'off: everything sells'}`);
+    });
+    this.button(X0 + 184, 186, TRACK_W - 184, 26, 'Defaults', () => {
       const s = this.scene.sim;
       for (const p of this.paths) this.apply(p, defaultValue(p));
       this.lastChange = { path: 'all keys', value: NaN, tick: s.ticks };
@@ -272,6 +279,9 @@ export class TestPanel {
     for (const b of this.speedButtons) { const on = !sc.paused && b.speed === s.gameSpeed; b.bg.setFillStyle(on ? BTN_ON : BTN, on ? BTN_ON_ALPHA : 1); }
     this.pauseBg.setFillStyle(sc.paused ? BTN_ON : BTN, sc.paused ? BTN_ON_ALPHA : 1);
     this.stressBtn.text.setText(`Stress fill ${sc.stressFill ? 'ON' : 'off'}`);
+    const drill = s.settings.drill.enabled;
+    this.drillBtn.text.setText(`Drill ${drill ? 'ON' : 'off'}`);
+    this.drillBtn.bg.setFillStyle(drill ? BTN_ON : BTN, drill ? BTN_ON_ALPHA : 1);
     this.stressBtn.bg.setFillStyle(sc.stressFill ? BTN_ON : BTN, sc.stressFill ? BTN_ON_ALPHA : 1);
     this.spawnTierText.setText(TIER_NAMES[this.spawnTier] ?? `T${this.spawnTier}`);
     this.spawnSlotText.setText(String(this.spawnSlot));
@@ -279,11 +289,12 @@ export class TestPanel {
     const items = s.slots.filter((x) => x !== null).length;
     const lines = [
       `FPS ${fps.toFixed(0)} (avg ${this.averageFps().toFixed(1)})  Items ${items}`,
-      `Tick ${s.ticks}${sc.paused ? '  PAUSED' : ''}`,
+      `Tick ${s.ticks}  game time ${(s.time / 60).toFixed(1)} min${sc.paused ? "  PAUSED" : ""}`,
       `Belt ${beltSpeed(s).toFixed(2)}/s  Miner ${minerRate(s).toFixed(2)}/s  Smelt ${smeltSeconds(s).toFixed(2)}s`,
       `Coins/s ${rate(coinsPerSecond(s) * s.gameSpeed)}  Blocked ${Math.round(minersBlocked(s) * 100)}%`,
-      `Diamonds/s ${rate(diamondsPerSecond(s) * s.gameSpeed)}  Sold ${formatNumber(s.diamondsSold)}`,
-      `Offline 60s avg ${rate(offlineCoinRate(s))}/s  cap ${offlineCapSeconds(s) / 3600}h`,
+      `Drill ${s.drill.depth.toFixed(1)} m  ${rate(metresPerSecond(s) * s.gameSpeed)} m/s  eats ${rate(gemsEatenPerSecond(s) * s.gameSpeed)}/${burnRate(s)}`,
+      `  starved ${Math.round(drillStarved(s) * 100)}%  maxed ${Math.round(drillMaxed(s) * 100)}%`,
+      `Offline 60s avg ${rate(offlineCoinRate(s))}/s ${rate(offlineMetresRate(s))} m/s cap ${offlineCapSeconds(s) / 3600}h`,
     ];
     const c = this.lastChange;
     if (c) {
