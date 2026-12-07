@@ -1,6 +1,9 @@
 // Pure simulation. Never import Phaser here.
 import type { Settings } from './settings';
 import { buy, costAt, isMaxed, level } from './shop';
+import {
+  DrillEvent, DrillState, DrillStats, createDrill, createDrillStats, drillSecond, drillTake, drillTick,
+} from './drill';
 
 /** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond, 5 Prism, 6 Starstone. */
 export type Tier = number;
@@ -166,6 +169,8 @@ export interface SealLevels {
 export interface OfflineReward {
   coins: number;
   diamonds: number;
+  /** Metres the Drill dug while away (D1), never past the layer's floor. */
+  metres: number;
   /** Seconds away, and the part that paid (capped). */
   awaySeconds: number;
   paidSeconds: number;
@@ -173,6 +178,10 @@ export interface OfflineReward {
 
 export interface SimState {
   settings: Settings;
+  /** The Great Drill (D1): depth, layer, parts and burn timer. Its readouts and drawing events beside it. */
+  drill: DrillState;
+  drillStats: DrillStats;
+  drillEvents: DrillEvent[];
   levels: Levels;
   slots: (Tier | null)[];
   /** True for slots whose item moved in during the last tick (for drawing only). */
@@ -300,6 +309,9 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
   const n = settings.slotCount;
   const s: SimState = {
     settings,
+    drill: createDrill(),
+    drillStats: createDrillStats(),
+    drillEvents: [],
     levels: { minerSpeed: 0, beltSpeed: 0, smeltSpeed: 0, deepDrill: 0 },
     slots: new Array(n).fill(null),
     moved: new Array(n).fill(false),
@@ -492,7 +504,7 @@ export function minerRateBonus(s: SimState): number {
   const card = 1 + st.cards.minerRate.bonus * cardLevel(s, 'minerRate');
   const cores = 1 + st.coreMinerRate * s.cores;
   const drill = 1 + st.deepDrillRate * s.levels.deepDrill;
-  const seal = 1 + st.seals.minerRate.bonus * s.sealLevels.minerRate;
+  const seal = 1 + (st.legacy.seals ? st.seals.minerRate.bonus * s.sealLevels.minerRate : 0);
   return card * cores * drill * seal;
 }
 
@@ -527,6 +539,7 @@ export function nuggetBoost(s: SimState): number {
 
 /** True when charm `id` sits in an open slot. */
 export function hasCharm(s: SimState, id: CharmId): boolean {
+  if (!s.settings.legacy.charms) return false; // hidden in D1
   for (let k = 0; k < s.charmSlotsOpen && k < s.charms.length; k++) if (s.charms[k] === id) return true;
   return false;
 }
@@ -539,7 +552,7 @@ export function smeltSeconds(s: SimState): number {
   const st = s.settings;
   const lv = Math.min(s.levels.smeltSpeed, st.smelter.speedLevels);
   const card = Math.pow(1 - st.cards.smeltSpeed.bonus, cardLevel(s, 'smeltSpeed'));
-  const seal = Math.pow(1 - st.seals.smeltSpeed.bonus, s.sealLevels.smeltSpeed);
+  const seal = st.legacy.seals ? Math.pow(1 - st.seals.smeltSpeed.bonus, s.sealLevels.smeltSpeed) : 1;
   return st.smelter.smeltSeconds * Math.pow(st.smelter.timePerLevel, lv) * card * seal;
 }
 
@@ -628,6 +641,7 @@ export function diamondWorth(s: SimState, tier: Tier): number {
  * Both on the same sale fire one moment.
  */
 function checkDiamondMoment(s: SimState, before: number): void {
+  if (!s.settings.legacy.diamondMoment) return; // hidden in D1
   const first = !s.sessionDiamond;
   s.sessionDiamond = true;
   const crossed = s.settings.diamondMoment.thresholds.filter((t) => before < t && t <= s.diamondsSold);
@@ -720,7 +734,7 @@ function grab(s: SimState): void {
       if (s.armEvents.length < max) s.armEvents.push({ slot: m.slot, tier: t, kind: 'in' });
       continue;
     }
-    if (m.boosts > 0 && s.moved[m.slot]) {
+    if (m.boosts > 0 && s.moved[m.slot] && s.settings.legacy.prismCharge) {
       m.boosts--;
       const coins = s.settings.prismCharge.bonus * itemValue(s, t);
       earn(s, coins);
@@ -757,7 +771,7 @@ function smelt(s: SimState, dtSeconds: number): void {
   for (const m of s.smelters) {
     if (m.slot === null) continue;
     if (m.busy) {
-      if (m.tier >= st.diamondTier && m.boosts <= 0 && ++m.charge >= st.prismCharge.chargeTicks) {
+      if (st.legacy.prismCharge && m.tier >= st.diamondTier && m.boosts <= 0 && ++m.charge >= st.prismCharge.chargeTicks) {
         m.charge = 0;
         m.boosts = st.prismCharge.boosts;
       }
@@ -773,7 +787,7 @@ function smelt(s: SimState, dtSeconds: number): void {
       m.progress = 0;
       m.ready.push(out);
       s.tierMerges[m.tier]++;
-      if (out > st.diamondTier) { m.boosts = st.prismCharge.boosts; m.charge = 0; }
+      if (out > st.diamondTier && st.legacy.prismCharge) { m.boosts = st.prismCharge.boosts; m.charge = 0; }
       if (hot > 0) {
         const coins = hot * itemValue(s, out);
         earn(s, coins);
@@ -853,9 +867,10 @@ export function tick(s: SimState): void {
   const last = slots.length - 1;
   s.moved.fill(false);
 
-  // 1. Move: bottom slot sells, then each item moves down into an empty slot. Nothing ever stops an item.
+  // 1. Move: the bottom slot reaches the Drill (D1: part hopper, then eat, else it sells as the Vault did), then
+  // each item moves down into an empty slot. Nothing ever stops an item.
   if (slots[last] !== null) {
-    sell(s, slots[last]!);
+    if (drillTake(s, slots[last]!) === null) sell(s, slots[last]!);
     slots[last] = null;
   }
   for (let i = last - 1; i >= 0; i--) {
@@ -907,6 +922,9 @@ export function tick(s: SimState): void {
   // 5. Smelt: furnaces run on game time (one tick is 1 / belt speed seconds).
   smelt(s, 1 / speed);
 
+  // 6. The Drill's burn timer runs on game time.
+  drillTick(s, 1 / speed);
+
   s.ticks++;
   s.time += 1 / speed;
   const win = s.settings.rateWindowSeconds;
@@ -923,6 +941,7 @@ export function tick(s: SimState): void {
     s.diamondHistory.push(s.diamondBucket);
     if (s.diamondHistory.length > win) s.diamondHistory.shift();
     updateArrivals(s);
+    drillSecond(s);
     s.diamondBucket = 0;
     s.rateBucket = 0;
     s.blockedBucket = 0;
@@ -930,8 +949,8 @@ export function tick(s: SimState): void {
     s.rateBucketTime += 1;
   }
 
-  // 5. Geode Nugget (M15): runs on game time, after the clock, so a nugget is never seen past its 10 s.
-  updateNugget(s);
+  // 5. Geode Nugget (M15): runs on game time, after the clock, so a nugget is never seen past its 10 s. Hidden in D1.
+  if (s.settings.legacy.nugget) updateNugget(s);
 
   // 6. Orders and the Foreman (M16).
   updateOrders(s);
@@ -945,7 +964,7 @@ export function tick(s: SimState): void {
  */
 export function ordersOpen(s: SimState): boolean {
   const o = s.settings.orders;
-  return o.enabled && s.time >= o.rateSeconds && (s.smelts > 0 || s.lifetimeCoins >= o.unlockCoins);
+  return o.enabled && s.settings.legacy.orders && s.time >= o.rateSeconds && (s.smelts > 0 || s.lifetimeCoins >= o.unlockCoins);
 }
 
 /** Order cards: orders.slots plus the Seal upgrade. */
@@ -955,7 +974,8 @@ export function orderSlots(s: SimState): number {
 
 /** Most smelters you can own: smelter.max plus the Seal upgrade. */
 export function smeltersMax(s: SimState): number {
-  return s.settings.smelter.max + s.settings.seals.smelterMax.bonus * s.sealLevels.smelterMax;
+  const seals = s.settings.legacy.seals ? s.sealLevels.smelterMax : 0;
+  return s.settings.smelter.max + s.settings.seals.smelterMax.bonus * seals;
 }
 
 /** Coins a filled order pays: orders.payout × the value of every item it wants (at today's values). */
@@ -1112,7 +1132,7 @@ export function rerollOrder(s: SimState, i: number): boolean {
 /** Each tick: open order cards, the Foreman's auto-reroll of stale orders, and its smelter speed buying. */
 function updateOrders(s: SimState): void {
   ensureOrders(s);
-  if (!s.foreman) return;
+  if (!s.foreman || !s.settings.legacy.foreman) return;
   if (s.autoReroll) for (let i = 0; i < s.orders.length; i++) if (orderStale(s, i)) rerollOrder(s, i);
   // Auto-buys the next smelter speed level whenever it can afford it.
   if (!isMaxed(s, 'smeltSpeed') && costAt(s, 'smeltSpeed', level(s, 'smeltSpeed')) <= s.coins) buy(s, 'smeltSpeed', 1);

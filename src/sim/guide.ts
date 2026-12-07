@@ -11,7 +11,7 @@ export const GUIDE_TEXT: Record<GuideStep, string> = {
   smelt: 'Your free smelter\'s arm grabs irons off the belt. Three irons smelt into one copper, and the arm puts it back. Watch!',
   smelter: 'Buy a smelter in the Machines tab and drag it beside the belt. Click a smelter to change what it smelts.',
   miner: 'Buy a second miner in the Miners tab. More ore, more pops.',
-  belt: 'Buy Belt speed in the Belt tab. A faster belt moves more items to the Vault.',
+  belt: 'Buy Belt speed in the Belt tab. A faster belt carries more gems down to your Drill; what it can\'t eat sells for coins.',
   tabs: 'Last one: open each shop tab (Miners, Belt, Machines) to see what you can buy.',
 };
 

@@ -11,6 +11,10 @@ export const PALETTE = {
   text: '#EEF0F5',
   dim: '#8E93A6',
   warning: '#FF5C6C',
+  /** Drill layers (D1): Topsoil, Granite, Crystal Seam (named in settings.drill.layers). */
+  soil: '#7A5235',
+  granite: '#6E7486',
+  crystal: '#5FD3C4',
   /** Iron, copper, gold, emerald, diamond, Prism, Starstone (M14). */
   tiers: ['#C3CAD6', '#E07A3F', '#F5C542', '#2ECC71', '#8BEAFF', '#FF6FD8', '#FFF6D6'],
 } as const;

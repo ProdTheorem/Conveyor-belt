@@ -62,17 +62,19 @@ All numbers in `settings.json`. Note the trade-offs: Crusher and Ember both refu
 **Save:** bump `SAVE_VERSION`, add depth, layer, built parts, equipped parts, the part being built and its hopper count, burn timer. Migrate older saves step by step: they start the Drill at 0 m with the Spiral Bit.
 
 **Checks**
-- [ ] (T) The Drill eats only tiers its bit and thrusters allow; everything else sells.
-- [ ] (T) With no items reaching the Drill for 10 game minutes, depth does not change.
-- [ ] (T) Over 60 s with a full belt, the Drill eats at most burnRate × 60 + 1 gems; the rest sell.
-- [ ] (T) Crusher in a hard layer gives ×1.5 / ×0.4 = 3.75× the metres per gem of Spiral.
-- [ ] (T) Building the Crusher takes exactly 30 copper from the hopper, then it can be equipped.
-- [ ] (T) Offline digging never passes the current layer's floor.
-- [ ] (T) Save → load → save gives identical JSON, apart from `savedAt`.
-- [ ] (T) All old tests are in `tests/legacy/` and excluded; `npm test` runs only the core suite and passes.
-- [ ] By hand (test panel): first part built within 15 to 20 minutes of a new game at 1x; report the time.
-- [ ] By hand: coins/s with Spiral + Ember equipped is at least 40% of coins/s with the Drill switched off (a test-panel toggle); report both.
-- [ ] Browser check: no console errors; hidden systems don't appear anywhere on screen.
+Burn rates (Oscar, Dec 7): the 0.5/s and 1.0/s above made the Drill eat nearly every gem (smelters turn 3 gems into 1), so a new game earned 0 coins/s. They are now 0.2/s base and 0.4/s Ember (still ×2). Metres per gem: 0.06 × 4^tier (iron 0.06, copper 0.24, gold 0.96, ...).
+
+- [x] (T) The Drill eats only tiers its bit and thrusters allow; everything else sells.
+- [x] (T) With no items reaching the Drill for 10 game minutes, depth does not change.
+- [x] (T) Over 60 s with a full belt, the Drill eats at most burnRate × 60 + 1 gems; the rest sell.
+- [x] (T) Crusher in a hard layer gives ×1.5 / ×0.4 = 3.75× the metres per gem of Spiral.
+- [x] (T) Building the Crusher takes exactly 30 copper from the hopper, then it can be equipped.
+- [x] (T) Offline digging never passes the current layer's floor.
+- [x] (T) Save → load → save gives identical JSON, apart from `savedAt`.
+- [x] (T) All old tests are in `tests/legacy/` and excluded; `npm test` runs only the core suite and passes (12 tests).
+- [x] First part built within 15 to 20 minutes of a new game at 1x: 16.5–16.7 min (scripted greedy player in a throwaway script, 3 seeds; not hand-played).
+- [x] Coins/s with Spiral + Ember is at least 40% of coins/s with the Drill off: 3.20 vs 8.00, 5.00 vs 12.50, 4.00 vs 10.00 (exactly 40% on 3 seeds, same scripted player: no margin).
+- [x] Browser check: no console errors; Vault, diamond counter, Seals tab, charms, orders, nugget, Compactor, rocks, Smelt Down and Prism/Starstone unlocks don't appear.
 - [ ] Oscar plays it and says whether choosing parts feels fun. (He judges; you only report the other checks.)
 
 ## Later milestones (outline only; detailed spec written after D1 is played)
