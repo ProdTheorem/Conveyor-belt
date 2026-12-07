@@ -6,7 +6,7 @@ import { GUIDE_STEPS, GUIDE_TEXT, GuideStep, guideStep, skipGuide, updateGuide }
 import { COLOR, CSS, FONT_TEXT } from './palette';
 
 /** Left of the miners, clear of the test panel (x 0–280). */
-const BOX = { x: 292, y: 72, w: 218, pad: 12 };
+const BOX = { x: 292, y: 52, w: 218, pad: 12 };
 
 export interface Rect { x: number; y: number; w: number; h: number }
 

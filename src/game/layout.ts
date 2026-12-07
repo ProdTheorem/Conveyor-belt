@@ -2,14 +2,14 @@
 export const LAYOUT = {
   width: 1280,
   height: 720,
-  topBarH: 56,
+  topBarH: 40,
   beltX: 600,
   beltW: 40,
-  slotY0: 72,
+  slotY0: 52,
   slotH: 24,
-  vault: { x: 560, y: 656, w: 120, h: 60 },
+  vault: { x: 560, y: 636, w: 120, h: 80 },
   /** The Great Drill's bay (D1): replaces the Vault at the foot of the belt. The Drill never grows past it. */
-  drill: { x: 440, y: 650, w: 400, h: 66 },
+  drill: { x: 440, y: 632, w: 400, h: 84 },
   /** Drill parts panel (D1), left of the miners and below the guide. */
   drillPanel: { x: 292, y: 392, w: 218 },
   miner: { x: 520, w: 70 },
