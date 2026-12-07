@@ -77,8 +77,25 @@ Burn rates (Oscar, Dec 7): the 0.5/s and 1.0/s above made the Drill eat nearly e
 - [x] Browser check: no console errors; Vault, diamond counter, Seals tab, charms, orders, nugget, Compactor, rocks, Smelt Down and Prism/Starstone unlocks don't appear.
 - [ ] Oscar plays it and says whether choosing parts feels fun. (He judges; you only report the other checks.)
 
+## D2: Breakthrough (built Dec 7, before D1 was playtested; the open choices below are defaults to confirm)
+- **Geodes** live in `drill.geodes` (name, `oreTier`, twist text, layers). Depth counts per geode; `drill.pastDepth` adds up the floors behind you.
+  - Amethyst Geode: the D1 layers (Topsoil soft 100 m, Granite hard 400 m, Crystal Seam soft 1,200 m). Miners drop iron.
+  - Ember Geode: Basalt hard 400 m, Magma Vein soft 1,500 m, Obsidian hard 4,000 m. **Twist: miners drop copper.**
+- **Breakthrough** button (bottom of the shop column, where Smelt Down was) appears at the geode floor; a confirm dialog lists what resets and what is kept. It resets coins, upgrades, smelters, tier unlocks (the new ore's next tier stays open), cards and card milestones. It keeps the whole Drill (parts built and equipped, hopper counts), Factory Level, the guide and the offline pile. Placed smelters become the blueprint: "Rebuild last layout" re-places them at normal prices.
+- **Frame:** one size per Breakthrough (`drill.frameGrowth` px wider, a pair of landing legs; a light bar from Frame 3). Frame 2 opens the **Booster** slot (`drill.boosterFromGeode` 1).
+- **Boosters** (unlocked in the Ember Geode):
+
+| Part | Look | Effect | Unlocked by | Costs |
+|---|---|---|---|---|
+| Scrap Scoop | bucket arm, low left | eats 1 tier below what the other parts allow; those gems dig ×0.5 | entering the Ember Geode | 60 copper |
+| Pile Driver | two pistons beside the bit | eats gold and up only; ×2 metres per gem | breaking Basalt | 40 gold |
+
+- Smelt Down code (`src/sim/smelt.ts`) and the balance bot (`src/sim/bot.ts`, built on Smelt Down) are removed. Save version 14 (older saves start in the first geode, no booster).
+- **Checks:** (T) Breakthrough is refused before the floor; (T) it resets the factory, keeps every part, moves to geode 2 with copper ore, and the blueprint rebuilds; (T) Scoop and Pile Driver eat rules. The core suite is now 15 tests.
+- **Open choices (defaults used, Oscar to confirm):** 1. Depth counts per geode (the top bar shows this geode's metres). 2. Tier unlocks reset. 3. The booster parts and their numbers above. 4. Geode 2's layer depths and the copper twist; first Breakthrough "around day 5" is not measured (no bot). 5. At the last geode's floor nothing more happens until D5 adds geodes.
+
 ## Later milestones (outline only; detailed spec written after D1 is played)
-- **D2: Breakthrough.** At the geode floor the player chooses when to break into the next geode. Factory, coins and cards reset; a one-click blueprint rebuilds the old layout at normal prices. The Drill keeps every part and gains a bigger Frame and one new slot. Each geode has its own layer hardness mix and one new ore or recipe twist. First Breakthrough around day 5. Smelt Down code is removed here.
+- **D2: Breakthrough (original outline).** At the geode floor the player chooses when to break into the next geode. Factory, coins and cards reset; a one-click blueprint rebuilds the old layout at normal prices. The Drill keeps every part and gains a bigger Frame and one new slot. Each geode has its own layer hardness mix and one new ore or recipe twist. First Breakthrough around day 5. Smelt Down code is removed here.
 - **D3: Lanes.** 2 to 6 parallel lanes, each with its own quarry; machines sit in the gaps between lanes; a two-input Assembler for 4 or 5 crafted parts (inputs at most one tier apart) that the Drill's later parts need. Twin Intake part. Hidden legacy systems are deleted here.
 - **D4: Welcome-back plan.** "You can now build X" with a button that goes there, the worst bottleneck highlighted, a days-played count that only goes up. Cards reworked to about 6 that grant things (a part, a recipe, a lane), not percentages.
 - **D5: The Motherlode.** About 3 geodes plus the finale over about 3 weeks, the ending, endless geodes after it, "deepest ever", Drill naming and free cosmetics, a Drill card image. A simple pacing bot returns here to check the length.

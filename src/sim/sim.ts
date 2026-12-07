@@ -2,7 +2,7 @@
 import type { Settings } from './settings';
 import { buy, costAt, isMaxed, level } from './shop';
 import {
-  DrillEvent, DrillState, DrillStats, createDrill, createDrillStats, drillSecond, drillTake, drillTick,
+  DrillEvent, DrillState, DrillStats, createDrill, createDrillStats, currentGeode, drillSecond, drillTake, drillTick,
 } from './drill';
 
 /** Tier index: 0 iron, 1 copper, 2 gold, 3 emerald, 4 diamond, 5 Prism, 6 Starstone. */
@@ -491,7 +491,8 @@ export function beltSpeedAt(s: SimState, lv: number): number {
 
 /** Tier miners drop: iron at Depth 0, copper at Depth 1, gold at Depth 2, emerald at Depth 3. */
 export function minerTier(s: SimState): Tier {
-  return Math.min(s.depth, s.settings.tierValues.length - 1);
+  // D2: each geode sets its ore (drill.geodes[g].oreTier); the old Smelt Down Depth is always 0 now.
+  return Math.min(Math.max(s.depth, currentGeode(s).oreTier), s.settings.tierValues.length - 1);
 }
 
 export function beltSpeed(s: SimState): number {

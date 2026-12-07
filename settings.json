@@ -38,15 +38,36 @@
     "burnRate": 0.2,
     "metresPerTier": [0.06, 0.24, 0.96, 3.84, 15.36, 61.44, 245.76],
     "statsSeconds": 10,
-    "layers": [
-      { "name": "Topsoil", "hard": false, "color": "soil", "end": 100 },
-      { "name": "Granite", "hard": true, "color": "granite", "end": 400 },
-      { "name": "Crystal Seam", "hard": false, "color": "crystal", "end": 1200 }
+    "geodes": [
+      {
+        "name": "Amethyst Geode",
+        "oreTier": 0,
+        "twist": "Miners drop iron.",
+        "layers": [
+          { "name": "Topsoil", "hard": false, "color": "soil", "end": 100 },
+          { "name": "Granite", "hard": true, "color": "granite", "end": 400 },
+          { "name": "Crystal Seam", "hard": false, "color": "crystal", "end": 1200 }
+        ]
+      },
+      {
+        "name": "Ember Geode",
+        "oreTier": 1,
+        "twist": "Copper veins: miners drop copper, not iron.",
+        "layers": [
+          { "name": "Basalt", "hard": true, "color": "basalt", "end": 400 },
+          { "name": "Magma Vein", "hard": false, "color": "magma", "end": 1500 },
+          { "name": "Obsidian", "hard": true, "color": "obsidian", "end": 4000 }
+        ]
+      }
     ],
+    "frameGrowth": 24,
+    "boosterFromGeode": 1,
     "parts": {
-      "spiral": { "name": "Spiral Bit", "slot": "bit", "minTier": 0, "soft": 1, "hard": 0.4, "burnRate": 0, "unlockLayer": 0, "costTier": 0, "cost": 0 },
-      "crusher": { "name": "Crusher Bit", "slot": "bit", "minTier": 1, "soft": 0.5, "hard": 1.5, "burnRate": 0, "unlockLayer": 1, "costTier": 1, "cost": 30 },
-      "ember": { "name": "Ember Thrusters", "slot": "thrusters", "minTier": 1, "soft": 1, "hard": 1, "burnRate": 0.4, "unlockLayer": 2, "costTier": 2, "cost": 15 }
+      "spiral": { "name": "Spiral Bit", "slot": "bit", "minTier": 0, "soft": 1, "hard": 0.4, "burnRate": 0, "reach": 0, "reachMul": 1, "unlockGeode": 0, "unlockLayer": 0, "costTier": 0, "cost": 0 },
+      "crusher": { "name": "Crusher Bit", "slot": "bit", "minTier": 1, "soft": 0.5, "hard": 1.5, "burnRate": 0, "reach": 0, "reachMul": 1, "unlockGeode": 0, "unlockLayer": 1, "costTier": 1, "cost": 30 },
+      "ember": { "name": "Ember Thrusters", "slot": "thrusters", "minTier": 1, "soft": 1, "hard": 1, "burnRate": 0.4, "reach": 0, "reachMul": 1, "unlockGeode": 0, "unlockLayer": 2, "costTier": 2, "cost": 15 },
+      "scoop": { "name": "Scrap Scoop", "slot": "booster", "minTier": 0, "soft": 1, "hard": 1, "burnRate": 0, "reach": 1, "reachMul": 0.5, "unlockGeode": 1, "unlockLayer": 0, "costTier": 1, "cost": 60 },
+      "piledriver": { "name": "Pile Driver", "slot": "booster", "minTier": 2, "soft": 2, "hard": 2, "burnRate": 0, "reach": 0, "reachMul": 1, "unlockGeode": 1, "unlockLayer": 1, "costTier": 2, "cost": 40 }
     },
     "look": {
       "bodyShare": 0.4,

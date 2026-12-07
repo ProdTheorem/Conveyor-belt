@@ -4,9 +4,9 @@ import type { BlueprintEntry, CharmId, OfflineReward, Order, SealLevels, SimStat
 import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
 import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
-import { DrillState, copyDrill, createDrill } from './drill';
+import { DrillState, copyDrill, createDrill, emptyHopper } from './drill';
 
-export const SAVE_VERSION = 13;
+export const SAVE_VERSION = 14;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -272,6 +272,12 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     drill: createDrill(),
     stats: { ...d.stats, metresHistory: [], metresBucket: 0 },
     pendingOffline: d.pendingOffline ? { ...d.pendingOffline, metres: 0 } : null,
+  }),
+  // v14 (D2 Breakthrough): every save is in the first geode, with nothing dug before it, no booster, and empty
+  // hoppers for the new parts.
+  13: (d) => ({
+    ...d,
+    drill: { ...d.drill, geode: 0, pastDepth: 0, booster: null, hopper: { ...emptyHopper(), ...d.drill.hopper } },
   }),
 };
 

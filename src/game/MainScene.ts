@@ -24,11 +24,11 @@ import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
 import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
 import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
-import { blueprintMissing, canSmelt, restoreBlueprint, smeltDown, smeltPreview, smeltThreshold } from '../sim/smelt';
+import { blueprintMissing, breakthrough, canBreakthrough, nextGeode, restoreBlueprint } from '../sim/breakthrough';
 import { SEAL_UPGRADES, SealUpgradeId, buySeal, canBuySeal, describeSeal, sealCost, sealLevel, sealMaxLevel, sealMaxed, setAutoReroll } from '../sim/seals';
 import { OrdersUi } from './ordersUi';
 import { DrillUi, layerColor, layerCss } from './drillUi';
-import { currentLayer, layerProgress, layerStart } from '../sim/drill';
+import { currentGeode, currentLayer, layerProgress, layerStart } from '../sim/drill';
 
 const SMELTER_COLOR = COLOR.accent;
 /** Furnace glow while a batch smelts. */
@@ -856,16 +856,16 @@ export class MainScene extends Phaser.Scene {
     const h = 56;
     const box = this.add.container(x0, LAYOUT.height - h - 16);
     const glow = this.add.graphics();
-    const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(2, TIER_COLORS[1])
+    const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.accent)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
-        if (p.leftButtonDown() && canSmelt(this.sim)) this.smeltOpen = true;
+        if (p.leftButtonDown() && canBreakthrough(this.sim)) this.smeltOpen = true;
       });
     const text = this.add.text(w / 2, h / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
     box.add([glow, bg, text]);
     this.smeltBtn = { box, glow, text };
 
-    // Blueprint: "Restore last layout", just above the Smelt Down button, after a Smelt Down.
+    // Blueprint: "Rebuild last layout", just above the Breakthrough button, after a Breakthrough.
     const bh = 46;
     const bpBox = this.add.container(x0, LAYOUT.height - h - 16 - bh - 10).setVisible(false);
     const bpBg = this.add.rectangle(0, 0, w, bh, COLOR.rings).setOrigin(0).setStrokeStyle(2, SMELTER_COLOR)
@@ -874,7 +874,7 @@ export class MainScene extends Phaser.Scene {
         if (!p.leftButtonDown()) return;
         const placed = restoreBlueprint(this.sim);
         if (placed.length === 0) return;
-        console.log(`blueprint: restored smelters on slots ${placed.join(', ')}`);
+        console.log(`blueprint: rebuilt smelters on slots ${placed.join(', ')}`);
         void this.save();
       });
     const bpText = this.add.text(w / 2, bh / 2, '', { ...FONT, fontSize: '14px', align: 'center' }).setOrigin(0.5);
@@ -888,8 +888,8 @@ export class MainScene extends Phaser.Scene {
     const y = (LAYOUT.height - dh) / 2;
     const root = this.add.container(0, 0).setDepth(30).setVisible(false);
     const dim = this.add.rectangle(0, 0, LAYOUT.width, LAYOUT.height, COLOR.background, 0.8).setOrigin(0).setInteractive();
-    const panel = this.add.rectangle(x, y, dw, dh, COLOR.rings).setOrigin(0).setStrokeStyle(2, TIER_COLORS[1]);
-    const title = this.add.text(LAYOUT.width / 2, y + 20, 'Smelt Down?', { ...FONT, fontSize: '22px', color: TIER_CSS[1] }).setOrigin(0.5, 0);
+    const panel = this.add.rectangle(x, y, dw, dh, COLOR.rings).setOrigin(0).setStrokeStyle(2, COLOR.accent);
+    const title = this.add.text(LAYOUT.width / 2, y + 20, 'Breakthrough?', { ...FONT, fontSize: '22px', color: CSS.accent }).setOrigin(0.5, 0);
     const body = this.add.text(x + 28, y + 62, '', { ...FONT, fontSize: '14px', lineSpacing: 5 });
     const bw = 170;
     const mkBtn = (bx: number, label: string, color: number, onClick: () => void) => {
@@ -900,37 +900,30 @@ export class MainScene extends Phaser.Scene {
       return [r, l];
     };
     const cancel = mkBtn(LAYOUT.width / 2 - bw - 10, 'Cancel', BTN, () => { this.smeltOpen = false; });
-    const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Smelt Down', TIER_COLORS[1], () => {
+    const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Break through', COLOR.accent, () => {
       this.smeltOpen = false;
-      if (!smeltDown(this.sim)) return;
-      this.replaceSim(this.sim); // rebuild smelter and Compactor objects for the reset machines
+      if (!breakthrough(this.sim)) return;
+      this.replaceSim(this.sim); // rebuild smelter objects for the reset factory
       const s = this.sim;
-      console.log(`smelt down: Cores ${s.cores}, Depth ${s.depth}, belt cap ${beltCap(s)}, diamonds sold ${s.diamondsSold}`);
+      console.log(`breakthrough: geode ${s.drill.geode + 1}, ${s.drill.pastDepth} m behind, parts ${s.drill.built.join(', ')}`);
+      this.drillUi.breakthrough();
       void this.save();
     });
     root.add([dim, panel, title, body, ...cancel, ...confirm]);
     this.smeltUi = { root, body };
   }
 
-  /** Smelt Down button and confirm dialog. Returns true while the dialog is up (the game pauses). */
+  /** Breakthrough button (D2, where Smelt Down was) and its confirm dialog. Returns true while the dialog is up. */
   private updateSmelt(): boolean {
     const s = this.sim;
-    // D1 hides Smelt Down and its blueprint button (legacy.smeltDown).
-    const shown = s.settings.legacy.smeltDown;
-    this.smeltBtn.box.setVisible(shown);
-    if (!shown) {
-      this.blueprintBtn.box.setVisible(false);
-      this.smeltOpen = false;
-      this.smeltUi.root.setVisible(false);
-      return false;
-    }
-    const ok = canSmelt(s);
-    const need = smeltThreshold(s);
+    const next = nextGeode(s);
+    const ok = canBreakthrough(s);
+    // Shown from the geode floor on (or once a blueprint exists to rebuild).
+    this.smeltBtn.box.setVisible(ok);
     const w = LAYOUT.shop.w - 32;
-    this.smeltBtn.text.setText(`SMELT DOWN\n${formatNumber(s.diamondsSoldRun)} / ${formatNumber(need)} diamonds this run`);
-    this.smeltBtn.box.setAlpha(ok ? 1 : 0.4);
+    if (ok && next) this.smeltBtn.text.setText(`BREAKTHROUGH\ninto the ${next.name}`);
     this.smeltBtn.glow.clear();
-    if (ok) this.smeltBtn.glow.lineStyle(8, TIER_COLORS[1], 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
+    if (ok) this.smeltBtn.glow.lineStyle(8, COLOR.accent, 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
     if (!ok) this.smeltOpen = false;
     const missing = blueprintMissing(s);
     this.blueprintBtn.box.setVisible(missing.length > 0);
@@ -938,29 +931,29 @@ export class MainScene extends Phaser.Scene {
       const free = s.smelters.filter((m) => m.slot === null).length;
       const buyN = Math.max(0, missing.length - free);
       const cost = buyN > 0 ? quote(s, 'smelters', 1).cost : 0;
-      this.blueprintBtn.text.setText(`Restore last layout\n${missing.length} smelter${missing.length > 1 ? 's' : ''}` +
+      this.blueprintBtn.text.setText(`Rebuild last layout\n${missing.length} smelter${missing.length > 1 ? 's' : ''}` +
         (buyN > 0 ? `, next smelter ${formatNumber(cost)}` : ''));
       this.blueprintBtn.box.setAlpha(free > 0 || (buyN > 0 && s.coins >= cost && !isMaxed(s, 'smelters')) ? 1 : 0.4);
     }
     this.smeltUi.root.setVisible(this.smeltOpen);
-    if (!this.smeltOpen) return false;
-    const p = smeltPreview(s);
-    const arrow = (a: number, b: number) => (a === b ? `${a} (max)` : `${a} → ${b}`);
+    if (!this.smeltOpen || !next) return this.smeltOpen;
+    const parts = s.drill.built.map((id) => s.settings.drill.parts[id].name).join(', ');
     this.smeltUi.body.setText([
-      'Resets: coins, upgrades, smelters, Compactors, cards.',
-      `Keeps:  diamonds sold (${formatNumber(s.diamondsSold)}), Factory Lv ${factoryLevel(s)},`,
-      `        tier unlocks up to ${TIER_NAMES[p.tierCap[1]]}, your smelter layout, charms,`,
-      `        Seals (${formatNumber(s.seals)}) and Seal upgrades.`,
+      `Break into the ${next.name}.`,
+      `  ${next.twist}`,
+      `  Layers: ${next.layers.map((l) => `${l.name} (${l.hard ? 'hard' : 'soft'})`).join(', ')}`,
       '',
-      'Rewards:',
-      `  Cores      ${arrow(p.cores[0], p.cores[1])}  (each: Vault +${Math.round(s.settings.coreBonus * 100)}%, miners +${Math.round(s.settings.coreMinerRate * 100)}%)`,
-      `  Belt cap   ${arrow(p.beltCap[0], p.beltCap[1])} slots/s`,
-      `  Depth      ${arrow(p.depth[0], p.depth[1])}  (miners drop ${TIER_NAMES[p.minerTier[1]]})`,
+      'Resets: coins, upgrades, smelters, tier unlocks, cards.',
+      `Keeps:  your Drill and every part (${parts}),`,
+      `        Factory Lv ${factoryLevel(s)}, and your smelter layout`,
+      '        (one click rebuilds it at normal prices).',
       '',
-      'Then pick a vein for the new run: Rich, Wide or Strange.',
+      s.drill.geode + 1 === s.settings.drill.boosterFromGeode
+        ? 'Your Drill gets a bigger Frame and opens a Booster slot.' : 'Your Drill gets a bigger Frame.',
     ]);
     return true;
   }
+
 
   private updateProgress(): void {
     const s = this.sim;
@@ -1355,7 +1348,7 @@ export class MainScene extends Phaser.Scene {
     const d = s.drill.depth;
     const layer = currentLayer(s);
     this.depthText.setText(`${d < 1000 ? d.toFixed(1) : withCommas(d)} m`);
-    this.layerText.setText(layer.name).setColor(layerCss(layer.color));
+    this.layerText.setText(`${currentGeode(s).name.replace(/ Geode$/, '')} · ${layer.name}`).setColor(layerCss(layer.color));
     const g = this.depthBar;
     g.clear();
     if (s.settings.legacy.goalCounter) return;

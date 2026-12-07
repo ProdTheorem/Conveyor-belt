@@ -5,12 +5,17 @@
 // thrusters eat that tier and the burn timer is ready), or sells for coins as the Vault did.
 import type { SimState, Tier } from './sim';
 
-export const PART_IDS = ['spiral', 'crusher', 'ember'] as const;
+export const PART_IDS = ['spiral', 'crusher', 'ember', 'scoop', 'piledriver'] as const;
 export type PartId = (typeof PART_IDS)[number];
-export type PartSlot = 'bit' | 'thrusters';
+export type PartSlot = 'bit' | 'thrusters' | 'booster';
+export const PART_SLOTS: PartSlot[] = ['bit', 'thrusters', 'booster'];
 
 export interface DrillState {
-  /** Metres dug. Only gems the Drill eats add to it. */
+  /** D2: the geode being dug (index into drill.geodes). A Breakthrough moves to the next one. */
+  geode: number;
+  /** D2: metres dug in the geodes already broken through (the geode floors added up). */
+  pastDepth: number;
+  /** Metres dug in this geode. Only gems the Drill eats add to it. */
   depth: number;
   /** Layers broken (0..layers.length). layers.length means the geode floor is reached. */
   layer: number;
@@ -19,6 +24,8 @@ export interface DrillState {
   /** Equipped parts: a bit always, thrusters or none. */
   bit: PartId;
   thrusters: PartId | null;
+  /** D2: the booster (a slot the Frame gains at the first Breakthrough), or none. */
+  booster: PartId | null;
   /** The part being built, or null. Cancelling keeps its hopper count. */
   building: PartId | null;
   /** Gems delivered toward each part (kept when a build is cancelled). */
@@ -55,15 +62,22 @@ export type DrillEvent =
   | { kind: 'break'; layer: number }
   | { kind: 'built'; part: PartId };
 
+export function emptyHopper(): Record<PartId, number> {
+  return Object.fromEntries(PART_IDS.map((id) => [id, 0])) as Record<PartId, number>;
+}
+
 export function createDrill(): DrillState {
   return {
+    geode: 0,
+    pastDepth: 0,
     depth: 0,
     layer: 0,
     built: ['spiral'],
     bit: 'spiral',
     thrusters: null,
+    booster: null,
     building: null,
-    hopper: { spiral: 0, crusher: 0, ember: 0 },
+    hopper: emptyHopper(),
     burnTimer: 0,
   };
 }
@@ -83,18 +97,32 @@ export const partSlot = (s: SimState, id: PartId) => partSpec(s, id).slot as Par
 /** The test panel can switch the Drill off: then everything sells, as the Vault did. */
 export const drillOn = (s: SimState) => s.settings.drill.enabled;
 
-/** True once the last layer is broken: the Drill stops eating (D2 brings Breakthrough). */
-export const geodeFloor = (s: SimState) => s.drill.layer >= s.settings.drill.layers.length;
+/** D2: the geode being dug, and its layers. Past the last geode in settings, the last one's settings apply. */
+export function currentGeode(s: SimState) {
+  const g = s.settings.drill.geodes;
+  return g[Math.min(s.drill.geode, g.length - 1)];
+}
+export const geodeLayers = (s: SimState) => currentGeode(s).layers;
+
+/** True once the geode's last layer is broken: the Drill stops eating until the Breakthrough. */
+export const geodeFloor = (s: SimState) => s.drill.layer >= geodeLayers(s).length;
+
+/** Total metres dug across every geode (top bar, welcome-back). */
+export const totalDepth = (s: SimState) => s.drill.pastDepth + s.drill.depth;
+
+/** D2: the Frame grows one size per Breakthrough; it opens the booster slot from drill.boosterFromGeode. */
+export const frameLevel = (s: SimState) => s.drill.geode;
+export const slotOpen = (s: SimState, slot: PartSlot) => slot !== 'booster' || s.drill.geode >= s.settings.drill.boosterFromGeode;
 
 /** The layer being dug (the last one once the floor is reached). */
 export function currentLayer(s: SimState) {
-  const layers = s.settings.drill.layers;
+  const layers = geodeLayers(s);
   return layers[Math.min(s.drill.layer, layers.length - 1)];
 }
 
 /** Depth where the current layer starts and ends. */
 export function layerStart(s: SimState): number {
-  const layers = s.settings.drill.layers;
+  const layers = geodeLayers(s);
   const i = Math.min(s.drill.layer, layers.length - 1);
   return i > 0 ? layers[i - 1].end : 0;
 }
@@ -107,9 +135,17 @@ export function layerProgress(s: SimState): number {
   return b > a ? Math.min(1, Math.max(0, (s.drill.depth - a) / (b - a))) : 1;
 }
 
-/** Equipped parts: the bit, then the thrusters if any. */
+/** Equipped parts: the bit, then the thrusters and the booster if any. */
 export function equipped(s: SimState): PartId[] {
-  return s.drill.thrusters ? [s.drill.bit, s.drill.thrusters] : [s.drill.bit];
+  const d = s.drill;
+  return [d.bit, d.thrusters, d.booster].filter((id): id is PartId => id !== null);
+}
+
+/** Tiers below the parts' minimum that a part (the Scrap Scoop) still lets the Drill eat. */
+function reach(s: SimState): number {
+  let r = 0;
+  for (const id of equipped(s)) r = Math.max(r, partSpec(s, id).reach);
+  return r;
 }
 
 /** Gems per second the Drill can eat: drill.burnRate, or the equipped thrusters' rate. */
@@ -128,8 +164,11 @@ export function minEdibleTier(s: SimState): Tier {
 
 /** True when the equipped bit and thrusters eat this tier (whatever the burn timer says). */
 export function canEat(s: SimState, tier: Tier): boolean {
-  return tier >= minEdibleTier(s);
+  return tier >= edibleFrom(s);
 }
+
+/** Lowest tier the Drill eats at all, a booster's reach included (for the readout). */
+export const edibleFrom = (s: SimState): Tier => Math.max(0, minEdibleTier(s) - reach(s));
 
 /** Metres-per-gem multiplier of the equipped parts in the current layer's hardness (soft or hard). */
 export function hardnessMultiplier(s: SimState): number {
@@ -142,7 +181,10 @@ export function hardnessMultiplier(s: SimState): number {
 /** Metres a gem of `tier` digs now: drill.metresPerTier[tier] × the parts' multiplier. */
 export function metresFor(s: SimState, tier: Tier): number {
   const m = s.settings.drill.metresPerTier;
-  return m[Math.min(tier, m.length - 1)] * hardnessMultiplier(s);
+  let k = hardnessMultiplier(s);
+  // A gem the Drill eats only through a part's reach (the Scrap Scoop) digs at that part's reachMul.
+  if (tier < minEdibleTier(s)) for (const id of equipped(s)) if (partSpec(s, id).reach > 0) k *= partSpec(s, id).reachMul;
+  return m[Math.min(tier, m.length - 1)] * k;
 }
 
 function push(s: SimState, e: DrillEvent): void {
@@ -151,7 +193,7 @@ function push(s: SimState, e: DrillEvent): void {
 
 /** Breaks every layer the depth has reached. At the geode floor the depth stops at the last layer's end. */
 function checkBreak(s: SimState): void {
-  const layers = s.settings.drill.layers;
+  const layers = geodeLayers(s);
   while (s.drill.layer < layers.length && s.drill.depth >= layers[s.drill.layer].end) {
     s.drill.layer++;
     push(s, { kind: 'break', layer: s.drill.layer });
@@ -259,7 +301,12 @@ export function addOfflineMetres(s: SimState, metres: number): number {
 
 // ---- Parts ----
 
-export const partUnlocked = (s: SimState, id: PartId) => s.drill.layer >= partSpec(s, id).unlockLayer;
+/** A part unlocks when its layer breaks in its geode (and stays unlocked in later geodes). */
+export function partUnlocked(s: SimState, id: PartId): boolean {
+  const p = partSpec(s, id);
+  if (!slotOpen(s, partSlot(s, id))) return false;
+  return s.drill.geode > p.unlockGeode || (s.drill.geode === p.unlockGeode && s.drill.layer >= p.unlockLayer);
+}
 export const partBuilt = (s: SimState, id: PartId) => s.drill.built.includes(id);
 export const partEquipped = (s: SimState, id: PartId) => equipped(s).includes(id);
 
@@ -284,14 +331,17 @@ export function cancelBuild(s: SimState): void {
 /** Equips a built part in its slot. Free and instant. */
 export function equipPart(s: SimState, id: PartId): boolean {
   if (!partBuilt(s, id)) return false;
-  if (partSlot(s, id) === 'bit') s.drill.bit = id;
-  else s.drill.thrusters = id;
+  const slot = partSlot(s, id);
+  if (slot === 'bit') s.drill.bit = id;
+  else if (slot === 'thrusters') s.drill.thrusters = id;
+  else s.drill.booster = id;
   return true;
 }
 
-/** Takes the thrusters off (the Drill burns at drill.burnRate again). */
-export function unequipThrusters(s: SimState): void {
-  s.drill.thrusters = null;
+/** Takes the thrusters or the booster off (the bit always stays). */
+export function unequip(s: SimState, slot: PartSlot): void {
+  if (slot === 'thrusters') s.drill.thrusters = null;
+  if (slot === 'booster') s.drill.booster = null;
 }
 
 function completePart(s: SimState, id: PartId): void {
