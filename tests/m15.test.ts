@@ -3,7 +3,7 @@ import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
 import {
   CARD_IDS, CHARM_IDS, CharmId, SimState, advance, checkMilestones, clickNugget, compactorNeed, createState, cycleCharm,
-  hasCharm, itemValue, minerRate, minerTier, nuggetClickable, placePad, pop, setCharm, spawnItem, tick,
+  hasCharm, itemValue, minerRate, minerTier, nuggetClickable, placeSmelter, pop, setCharm, spawnItem, tick,
 } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { smeltDown } from '../src/sim/smelt';
@@ -156,25 +156,25 @@ describe('M15 Crystal Charms', () => {
       expect(s.charmSlotsOpen).toBe(want[i]);
     });
     s.diamondsSoldRun = 1e9;
-    s.charms = ['padPops', 'luckyPop', 'sideChute'];
+    s.charms = ['hotSmelt', 'luckyPop', 'sideChute'];
     smeltDown(s);
     expect(s.charmSlotsOpen).toBe(3);
-    expect(s.charms).toEqual(['padPops', 'luckyPop', 'sideChute']);
+    expect(s.charms).toEqual(['hotSmelt', 'luckyPop', 'sideChute']);
   });
 
   it('swaps only while a card overlay is open, never into a closed slot, never the same charm twice', () => {
     const s = open();
     s.charmSlotsOpen = 2;
-    expect(setCharm(s, 0, 'padPops')).toBe(false); // no milestone
+    expect(setCharm(s, 0, 'hotSmelt')).toBe(false); // no milestone
     s.pendingOverlays = 1;
-    expect(setCharm(s, 0, 'padPops')).toBe(true);
-    expect(setCharm(s, 1, 'padPops')).toBe(false); // already in slot 0
+    expect(setCharm(s, 0, 'hotSmelt')).toBe(true);
+    expect(setCharm(s, 1, 'hotSmelt')).toBe(false); // already in slot 0
     expect(setCharm(s, 2, 'luckyPop')).toBe(false); // slot 3 not open
     expect(cycleCharm(s, 1)).toBe(true);
     expect(s.charms[1]).toBe('copperAsIron'); // cycling skips padPops (in slot 0)
     for (let k = 0; k < CHARM_IDS.length; k++) {
       cycleCharm(s, 1);
-      expect(s.charms[1]).not.toBe('padPops');
+      expect(s.charms[1]).not.toBe('hotSmelt');
     }
     // Picking the card closes the overlay: no more swaps.
     while (currentOffer(s)) pickCard(s, 0);
@@ -184,23 +184,23 @@ describe('M15 Crystal Charms', () => {
     expect(hasCharm(s, 'tightPress')).toBe(false);
   });
 
-  it("Pad Pops: a pop on a pad pays the new item's value on the spot (x2 in all)", () => {
+  // M17: Pad Pops became Hot Smelt.
+  it("Hot Smelt: each smelt pays the new item's value on the spot (x2 in all); pops on the belt pay nothing extra", () => {
     const run = (charm: boolean) => {
       const s = open();
-      if (charm) withCharm(s, 'padPops');
-      placePad(s, 0, 20);
-      spawnItem(s, 0, 18);
-      spawnItem(s, 0, 19);
-      spawnItem(s, 0, 20);
+      s.miners.length = 0;
+      if (charm) withCharm(s, 'hotSmelt');
+      placeSmelter(s, 0, 20);
+      Object.assign(s.smelters[0], { busy: true, progress: 0.99999 });
       const c = s.lifetimeCoins;
-      pop(s);
+      tick(s);
+      expect(s.smelters[0].ready).toEqual([1]);
       return { gain: s.lifetimeCoins - c, value: itemValue(s, 1) };
     };
     expect(run(false).gain).toBe(0);
     const r = run(true);
     expect(r.gain).toBeCloseTo(r.value, 9);
-    // Off a pad it pays nothing extra.
-    const s = withCharm(open(), 'padPops');
+    const s = withCharm(open(), 'hotSmelt');
     spawnItem(s, 0, 10);
     spawnItem(s, 0, 11);
     spawnItem(s, 0, 12);
@@ -240,12 +240,12 @@ describe('M15 Crystal Charms', () => {
     tick(s);
     expect(s.slots[0]).toBe(0);
     expect(s.slots[1]).toBe(0);
-    // Both slots must be free: a full slot below (held by a pad) blocks the pair.
+    // Both slots must be free: an item moving into the slot below blocks the pair.
     const b = withCharm(open(), 'twinDrop');
     b.miners[0].progress = 1;
-    placePad(b, 0, 1);
-    spawnItem(b, 0, 1);
+    spawnItem(b, 0, 0);
     tick(b);
+    expect(b.slots[1]).toBe(0);
     expect(b.slots[0]).toBeNull();
     expect(b.miners[0].progress).toBe(1);
   });
@@ -278,31 +278,37 @@ describe('M15 Crystal Charms', () => {
     const blocked = (charm: boolean) => {
       const s = open();
       if (charm) withCharm(s, 'sideChute');
-      placePad(s, 0, 0); // a pad holds the iron on the miner's slot
-      spawnItem(s, 0, 0);
-      s.miners[0].progress = 1;
+      s.miners = [{ slot: 3, progress: 1 }];
+      spawnItem(s, 1, 2); // a copper moves onto the miner's slot this tick
       tick(s);
       return s;
     };
     const plain = blocked(false);
+    expect(plain.slots[3]).toBe(1);
     expect(plain.miners[0].progress).toBe(1); // still holding its item
-    expect(plain.slots[1]).toBeNull();
+    expect(plain.slots[4]).toBeNull();
     const chute = blocked(true);
-    expect(chute.slots[1]).toBe(0);
+    expect(chute.slots[4]).toBe(0);
     expect(chute.miners[0].progress).toBeLessThan(1);
   });
 
-  it('Pad Pops and Copper as Iron raise coins/s on a padded belt', () => {
+  // M17: only Hot Smelt here. Copper as Iron works on belt pops, which are rare beside smelters (its rule test
+  // above still holds).
+  it('Hot Smelt raises coins/s on a belt of smelters', () => {
     const rate = (charm: CharmId | null) => {
       const s = open(3);
       s.coins = 1e12;
       buy(s, 'miners', 'max');
-      while (s.pads.length < 6) buy(s, 'pads');
+      while (s.smelters.length < 6) buy(s, 'smelters');
       while (s.tierCap < 4) buy(s, 'tierUnlock');
       for (let k = 0; k < 9; k++) buy(s, 'beltSpeed');
       buy(s, 'minerSpeed', 'max');
-      for (let k = 0; k < 4; k++) buy(s, 'padHold');
-      for (let i = 0; i < 6; i++) placePad(s, i, 22 - i);
+      for (let k = 0; k < 4; k++) buy(s, 'smeltSpeed');
+      // A chain: iron, iron, copper, copper, gold, emerald from the top.
+      [0, 0, 1, 1, 2, 3].forEach((tier, i) => {
+        placeSmelter(s, i, 17 + i);
+        s.smelters[i].tier = tier;
+      });
       if (charm) withCharm(s, charm);
       while (s.time < 60) tick(s);
       const c0 = s.lifetimeCoins;
@@ -310,7 +316,7 @@ describe('M15 Crystal Charms', () => {
       return (s.lifetimeCoins - c0) / 300;
     };
     const base = rate(null);
-    for (const id of ['padPops', 'copperAsIron'] as const) {
+    for (const id of ['hotSmelt'] as const) {
       const r = rate(id);
       console.log(`charm ${id}: ${base.toFixed(1)} → ${r.toFixed(1)} coins/s`);
       expect(r).toBeGreaterThan(base * 1.2);
@@ -340,7 +346,7 @@ describe('M15 Crystal Charms', () => {
     }
     v9.milestonesReached = 4; // 100, 1K, 10K, 100K passed
     v9.lifetimeCoins = 150_000;
-    v9.cardOffer = ['popSkip', 'vault', 'padHold'];
+    v9.cardOffer = ['popSkip', 'vault', 'smeltSpeed'];
     expect(migrate(structuredClone(v9)).guideStep).toBe(GUIDE_STEPS.length);
     const m = loadGame(defaultSettings(), JSON.stringify(v9), 1000).state;
     expect(m.charmSlotsOpen).toBe(2);
@@ -352,31 +358,31 @@ describe('M15 Crystal Charms', () => {
 });
 
 describe('M15 onboarding guide', () => {
-  it('a new save starts with the free pad on the belt; first copper within 60 s for 20 seeds (rocks on)', () => {
+  it('a new save starts with the free smelter beside the belt; first copper within 60 s for 20 seeds (rocks on)', () => {
     for (let seed = 1; seed <= 20; seed++) {
       const s = real(seed);
       const slot = startNewGame(s);
       expect(slot).not.toBeNull();
-      expect(slot!).toBeGreaterThanOrEqual(s.settings.guide.padSlotMin);
+      expect(slot!).toBeGreaterThanOrEqual(s.settings.guide.smelterSlotMin);
       while (s.tierMerges[0] === 0 && s.time < 120) tick(s);
       expect(s.time).toBeLessThanOrEqual(60);
     }
   });
 
-  it('5 steps in order: watch a pop, place a pad, buy a miner, buy belt speed, open the shop tabs', () => {
+  it('5 steps in order: watch a smelt, place a smelter, buy a miner, buy belt speed, open the shop tabs', () => {
     const s = real(2);
     startNewGame(s);
-    expect(guideStep(s)).toBe('pop');
-    // Buying ahead doesn't skip the pop.
+    expect(guideStep(s)).toBe('smelt');
+    // Buying ahead doesn't skip the smelt.
     s.coins = 1e6;
     buy(s, 'miners');
     updateGuide(s);
-    expect(guideStep(s)).toBe('pop');
+    expect(guideStep(s)).toBe('smelt');
     while (s.tierMerges[0] === 0) tick(s);
     updateGuide(s);
-    expect(guideStep(s)).toBe('pad'); // the miner step waits its turn
-    buy(s, 'pads');
-    const free = [21, 20, 19, 18, 17, 16, 15, 14].find((i) => placePad(s, s.pads.length - 1, i));
+    expect(guideStep(s)).toBe('smelter'); // the miner step waits its turn
+    buy(s, 'smelters');
+    const free = [21, 20, 19, 18, 17, 16, 15, 14].find((i) => placeSmelter(s, s.smelters.length - 1, i));
     expect(free).toBeDefined();
     updateGuide(s);
     expect(guideStep(s)).toBe('belt'); // the miner was already bought
@@ -397,9 +403,9 @@ describe('M15 onboarding guide', () => {
     expect(updateGuide(s)).toBe(false);
   });
 
-  it('the free pad goes to the lowest free slot when a rock sits on 22', () => {
+  it('the free smelter goes to the next free slot up when a rock sits on its slot', () => {
     const s = real(4);
-    s.rocks = [22, 21];
-    expect(startNewGame(s)).toBe(20);
+    s.rocks = [16, 15];
+    expect(startNewGame(s)).toBe(14);
   });
 });

@@ -1,15 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import {
-  createState, generateRocks, tick, placePad, placeCompactor, canPlacePad, padHolds, setPadFilter, cyclePadFilter,
-  itemValue, rng, SimState,
+  createState, generateRocks, tick, placeSmelter, placeCompactor, canPlaceSmelter, itemValue, SimState,
 } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { smeltDown } from '../src/sim/smelt';
 import { pickVein, veinRocks } from '../src/sim/veins';
 import { factoryLevel } from '../src/sim/cards';
 import { saveJson, loadGame, defaultPrefs, migrate } from '../src/sim/save';
-import { runBot, botPadLayout } from '../src/sim/bot';
+import { runBot, botSmelterLayout } from '../src/sim/bot';
 
 const st = defaultSettings();
 const inBottom = (rocks: number[]) => rocks.filter((i) => i >= st.rocks.bottomFrom && i <= st.rocks.bottomTo).length;
@@ -54,11 +53,11 @@ describe('M13: rocks', () => {
     expect(a.rockSeed).not.toBe(s.rockSeed);
   });
 
-  it('rocks block pads and Compactors, but items pass over them', () => {
+  it('rocks block smelters and Compactors, but items pass over them', () => {
     const s = createState(defaultSettings(), 3);
     const rock = s.rocks.find((r) => r >= 16)!;
-    expect(canPlacePad(s, 0, rock)).toBe(false);
-    expect(placePad(s, 0, rock)).toBe(false);
+    expect(canPlaceSmelter(s, 0, rock)).toBe(false);
+    expect(placeSmelter(s, 0, rock)).toBe(false);
     s.coins = 1e9;
     buy(s, 'compactors');
     expect(placeCompactor(s, 0, rock)).toBe(false);
@@ -105,106 +104,31 @@ describe('M13: veins', () => {
   });
 });
 
-describe('M13: pad tier filter', () => {
-  it('a filter cycles any → iron → … → the tier below the cap → any', () => {
-    const s = createState(defaultSettings(), 1);
-    s.tierCap = 3;
-    const seen = [];
-    for (let k = 0; k < 5; k++) { cyclePadFilter(s, 0); seen.push(s.pads[0].filter); }
-    expect(seen).toEqual([0, 1, 2, null, 0]);
-    expect(setPadFilter(s, 0, 3)).toBe(false); // the cap tier never merges, so a pad can't hold it
-  });
-
-  it('a copper pad lets iron through and holds copper', () => {
-    const s = createState(defaultSettings(), 1);
-    s.rocks = [];
-    s.miners.length = 0;
-    s.tierCap = 2;
-    placePad(s, 0, 21);
-    setPadFilter(s, 0, 1);
-    s.slots[21] = 0;
-    s.pads[0].timer = 50;
-    tick(s);
-    expect(s.slots[21]).toBeNull();
-    s.slots[21] = 1;
-    s.pads[0].timer = 50;
-    tick(s);
-    expect(s.slots[21]).toBe(1);
-  });
-
-  it('(T) a filtered pad never holds an item of another tier', () => {
-    const s = createState(defaultSettings(), 7);
-    s.rocks = [];
-    s.tierCap = 4;
-    s.coins = 1e12;
-    buy(s, 'miners', 'max');
-    buy(s, 'pads', 'max');
-    buy(s, 'padHold', 'max');
-    // Pads off the miner slots, filters iron, copper, gold, emerald and any.
-    const slots = [22, 21, 20, 19, 17, 16, 14, 13];
-    slots.forEach((slot, i) => {
-      placePad(s, i, slot);
-      setPadFilter(s, i, i < 7 ? i % 4 : null);
-    });
-    let r = 12345;
-    let held = 0;
-    let checked = 0;
-    for (let n = 0; n < 50_000; n++) {
-      // Random items of every tier so off-tier items keep reaching filtered pads.
-      const [x, next] = rng(r);
-      r = next;
-      const slot = Math.floor(x * 12);
-      if (s.slots[slot] === null) s.slots[slot] = Math.floor((x * 997) % 1 * 4);
-      const before = s.pads.map((p) => (p.slot === null ? null : { slot: p.slot, item: s.slots[p.slot], below: s.slots[p.slot + 1] }));
-      for (const p of s.pads) {
-        if (p.slot === null || p.filter === null) continue;
-        if (padHolds(s, p, p.slot)) {
-          held++;
-          expect(s.slots[p.slot]).toBe(p.filter);
-        }
-      }
-      tick(s);
-      // Seen from outside: an off-tier item on a filtered pad with an empty slot below has always moved on.
-      s.pads.forEach((p, i) => {
-        const b = before[i];
-        if (!b || p.filter === null || b.item === null || b.item === p.filter || b.below !== null) return;
-        checked++;
-        const now = s.slots[b.slot];
-        expect(now === null || s.moved[b.slot] || s.popEvents.some((e) => e.slot === b.slot)).toBe(true);
-      });
-      s.popEvents.length = 0;
-    }
-    console.log(`filtered pads held ${held} times (always their tier); ${checked} off-tier items checked`);
-    expect(held).toBeGreaterThan(1000);
-    expect(checked).toBeGreaterThan(1000);
-  });
-
-  it('filters survive save and load; a v7 save loads with no filters and no rocks', () => {
+// M17: pad tier filters left with the pads; a smelter's recipe does their job (tests/m17.test.ts).
+describe('M13: save', () => {
+  it('a v7 save loads with no rocks, and its pads come through as smelters', () => {
     const s = createState(defaultSettings(), 2);
     const slot = [22, 21, 20, 19, 18].find((x) => !s.rocks.includes(x))!;
-    placePad(s, 0, slot);
-    setPadFilter(s, 0, 0);
-    const json = saveJson(s, defaultPrefs(s.settings), 0);
-    const { state } = loadGame(s.settings, json, 0);
-    expect(state.pads[0]).toEqual(s.pads[0]);
-    expect(saveJson(state, defaultPrefs(s.settings), 0)).toBe(json);
-    const v7 = JSON.parse(json);
+    placeSmelter(s, 0, slot);
+    const v7 = JSON.parse(saveJson(s, defaultPrefs(s.settings), 0));
     v7.version = 7;
     for (const k of ['rockSeed', 'rocks', 'vein', 'veinPending']) delete v7[k];
-    for (const m of v7.machines) delete m.filter;
+    v7.machines = [{ type: 'pad', slot, timer: 0 }];
+    v7.levels = { minerSpeed: 0, beltSpeed: 0, padHold: 2, deepDrill: 0 };
     const m = migrate(v7);
     expect(m.rocks).toEqual([]);
     expect(m.vein).toBe('normal');
-    expect(m.machines[0]).toMatchObject({ type: 'pad', filter: null });
+    expect(m.machines[0]).toMatchObject({ type: 'smelter', slot, tier: 0, bin: 0 });
+    expect(m.levels.smeltSpeed).toBe(2);
   });
 });
 
 describe('M13: bot layouts', () => {
-  it('(T) in 3 seeded runs, the bot\'s best pad layout is different each time', () => {
+  it('(T) in 3 seeded runs, the bot\'s best smelter layout is different each time', () => {
     const layouts = [1, 2, 3].map((seed) => {
       const r = runBot(defaultSettings(), { seed, maxDays: 0.1 });
-      const placed = r.state.pads.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => b - a);
-      const best = botPadLayout(r.state);
+      const placed = r.state.smelters.filter((p) => p.slot !== null).map((p) => p.slot!).sort((a, b) => b - a);
+      const best = botSmelterLayout(r.state);
       console.log(`seed ${seed}: rocks ${r.state.rocks.join(',')} → best layout ${best.join(',')} (placed ${placed.join(',')})`);
       for (const slot of placed) expect(best).toContain(slot);
       expect(best.some((x) => r.state.rocks.includes(x))).toBe(false);

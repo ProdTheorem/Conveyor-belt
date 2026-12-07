@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
 import {
-  createState, tick, placePad, placeCompactor, canPlacePad, canPlaceCompactor, setCompactorTier, cycleCompactorTier,
+  createState, tick, placeSmelter, placeCompactor, canPlaceSmelter, canPlaceCompactor, setCompactorTier, cycleCompactorTier,
   removeCompactor, spawnItem, compactorTiers, pop, SimState,
 } from '../src/sim/sim';
 import { buy, costAt, maxLevel } from '../src/sim/shop';
@@ -44,9 +44,9 @@ export function saturated(withCompactor: boolean): SimState {
   buy(s, 'miners', 'max');
   buy(s, 'tierUnlock');
   buy(s, 'minerSpeed', 'max');
-  buy(s, 'pads');
-  placePad(s, 0, 22);
-  placePad(s, 1, 21);
+  buy(s, 'smelters');
+  placeSmelter(s, 0, 22);
+  placeSmelter(s, 1, 21);
   if (withCompactor) {
     buy(s, 'compactors');
     placeCompactor(s, 0, 10);
@@ -117,13 +117,13 @@ describe('M7 Compactor + goal', () => {
 
   it('one machine per slot; slots 0–22 only', () => {
     const s = bench(10);
-    expect(canPlacePad(s, 0, 10)).toBe(false);
-    placePad(s, 0, 11);
+    expect(canPlaceSmelter(s, 0, 10)).toBe(false);
+    placeSmelter(s, 0, 11);
     expect(canPlaceCompactor(s, 0, 11)).toBe(false);
     expect(canPlaceCompactor(s, 0, 23)).toBe(false);
     expect(canPlaceCompactor(s, 0, 0)).toBe(true);
     removeCompactor(s, 0);
-    expect(canPlacePad(s, 0, 10)).toBe(true);
+    expect(canPlaceSmelter(s, 0, 10)).toBe(true);
   });
 
   it('tiers: only ones whose output is unlocked; changing tier restarts the count', () => {

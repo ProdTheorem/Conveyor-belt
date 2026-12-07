@@ -2,7 +2,7 @@
 import Phaser from 'phaser';
 import type { MainScene } from './MainScene';
 import {
-  TIER_NAMES, addDebugCoins, beltSpeed, coinsPerSecond, diamondsPerSecond, minerRate, minersBlocked, padHoldTicks,
+  TIER_NAMES, addDebugCoins, beltSpeed, coinsPerSecond, diamondsPerSecond, minerRate, minersBlocked, smeltSeconds,
   spawnItem,
 } from '../sim/sim';
 import {
@@ -280,7 +280,7 @@ export class TestPanel {
     const lines = [
       `FPS ${fps.toFixed(0)} (avg ${this.averageFps().toFixed(1)})  Items ${items}`,
       `Tick ${s.ticks}${sc.paused ? '  PAUSED' : ''}`,
-      `Belt ${beltSpeed(s).toFixed(2)}/s  Miner ${minerRate(s).toFixed(2)}/s  Hold ${padHoldTicks(s)}`,
+      `Belt ${beltSpeed(s).toFixed(2)}/s  Miner ${minerRate(s).toFixed(2)}/s  Smelt ${smeltSeconds(s).toFixed(2)}s`,
       `Coins/s ${rate(coinsPerSecond(s) * s.gameSpeed)}  Blocked ${Math.round(minersBlocked(s) * 100)}%`,
       `Diamonds/s ${rate(diamondsPerSecond(s) * s.gameSpeed)}  Sold ${formatNumber(s.diamondsSold)}`,
       `Offline 60s avg ${rate(offlineCoinRate(s))}/s  cap ${offlineCapSeconds(s) / 3600}h`,

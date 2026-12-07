@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
 import {
-  SimState, createState, tick, spawnItem, itemValue, orderPayout, orderSlots, padsMax, padHoldTicks, minerRateRaw,
+  SimState, createState, tick, spawnItem, itemValue, orderPayout, orderSlots, smeltersMax, smeltSeconds, minerRateRaw,
   rerollOrder, rerollCost, ordersOpen, orderStale, ensureOrders, checkMilestones, Order,
 } from '../src/sim/sim';
 import { buySeal, sealCost, setAutoReroll } from '../src/sim/seals';
@@ -124,19 +124,19 @@ describe('M16 Seals and the Foreman', () => {
   it('Seal upgrades cost ceil(1.5^level) Seals and do what they say', () => {
     const s = orderState();
     s.seals = 100;
-    expect(sealCost(s, 'padMax')).toBe(1);
-    const pads = padsMax(s);
-    const maxPadLv = maxLevel(s, 'pads');
-    buySeal(s, 'padMax');
-    expect(padsMax(s)).toBe(pads + 1);
-    expect(maxLevel(s, 'pads')).toBe(maxPadLv + 1);
-    expect(sealCost(s, 'padMax')).toBe(2);
-    buySeal(s, 'padMax');
-    expect(sealCost(s, 'padMax')).toBe(3); // ceil(2.25)
+    expect(sealCost(s, 'smelterMax')).toBe(1);
+    const max = smeltersMax(s);
+    const maxLv = maxLevel(s, 'smelters');
+    buySeal(s, 'smelterMax');
+    expect(smeltersMax(s)).toBe(max + 1);
+    expect(maxLevel(s, 'smelters')).toBe(maxLv + 1);
+    expect(sealCost(s, 'smelterMax')).toBe(2);
+    buySeal(s, 'smelterMax');
+    expect(sealCost(s, 'smelterMax')).toBe(3); // ceil(2.25)
 
-    const hold = padHoldTicks(s);
-    buySeal(s, 'padHold');
-    expect(padHoldTicks(s)).toBe(hold + 5);
+    const time = smeltSeconds(s);
+    buySeal(s, 'smeltSpeed');
+    expect(smeltSeconds(s)).toBeCloseTo(time * 0.95, 9);
 
     const rate = minerRateRaw(s);
     buySeal(s, 'minerRate');
@@ -168,17 +168,17 @@ describe('M16 Seals and the Foreman', () => {
     expect(s.coins).toBe(0);
   });
 
-  it('the Foreman auto-buys the cheapest pad hold level; its auto-reroll switch is off by default', () => {
+  it('the Foreman auto-buys the next smelter speed level; its auto-reroll switch is off by default', () => {
     const s = orderState();
     s.coins = 1e6;
     expect(setAutoReroll(s, true)).toBe(false); // no Foreman yet
     tick(s);
-    expect(level(s, 'padHold')).toBe(0);
+    expect(level(s, 'smeltSpeed')).toBe(0);
     s.seals = 3;
     expect(buySeal(s, 'foreman')).toBe(true);
     expect(s.autoReroll).toBe(false);
     tick(s);
-    expect(level(s, 'padHold')).toBe(1);
+    expect(level(s, 'smeltSpeed')).toBe(1);
   });
 
   it('auto-reroll rerolls an order with no item added for 60 s once its tier stopped arriving', () => {

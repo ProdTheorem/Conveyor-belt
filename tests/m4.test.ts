@@ -3,7 +3,7 @@ import settingsFile from '../settings.json';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
 import {
-  createState, tick, placePad, beltSpeed, padHoldTicks, spawnItem, diamondsPerSecond, SimState,
+  createState, tick, placeSmelter, beltSpeed, smeltSeconds, spawnItem, diamondsPerSecond, SimState,
 } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import {
@@ -33,14 +33,13 @@ describe('M4 test panel', () => {
     tick(s);
     expect(s.time - t0).toBeCloseTo(1 / 4, 12);
     expect(beltSpeed(s)).toBe(4);
-    // Pad hold: an item entering a pad on the next tick gets the new hold.
-    placePad(s, 0, 22);
-    setSetting(s.settings, 'padHoldTicks', 40);
-    s.slots[21] = 0;
-    s.slots[22] = null;
+    // Smelt time (M17): a batch smelting on the next tick runs at the new speed.
+    placeSmelter(s, 0, 22);
+    s.smelters[0].busy = true;
+    setSetting(s.settings, 'smelter.smeltSeconds', 2);
     tick(s);
-    expect(padHoldTicks(s)).toBe(40);
-    expect(s.pads[0].timer).toBe(39); // reset to 40 on entry, minus 1 in Timers
+    expect(smeltSeconds(s)).toBe(2);
+    expect(s.smelters[0].progress).toBeCloseTo(1 / 4 / 2, 12); // one tick at speed 4 is a quarter second
     // A nested key: tier values change what the next sale pays.
     setSetting(s.settings, 'tierValues.0', 7);
     s.slots.fill(null);
@@ -86,10 +85,10 @@ describe('M4 test panel', () => {
     const s = createState(openSettings());
     s.coins = 1e9;
     buy(s, 'miners', 'max');
-    buy(s, 'pads', 'max');
+    buy(s, 'smelters', 'max');
     buy(s, 'tierUnlock', 'max');
     for (let k = 0; k < 3; k++) buy(s, 'beltSpeed');
-    [16, 18, 20, 22].forEach((slot, i) => placePad(s, i, slot));
+    [16, 18, 20, 22].forEach((slot, i) => placeSmelter(s, i, slot));
     setSetting(s.settings, 'minerRate', 3.5);
     run(s, 37.3);
     spawnItem(s, 4, 10);

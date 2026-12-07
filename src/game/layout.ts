@@ -9,8 +9,11 @@ export const LAYOUT = {
   slotH: 24,
   vault: { x: 560, y: 656, w: 120, h: 60 },
   miner: { x: 520, w: 70 },
-  tray: { x: 660, w: 100 },
-  pad: { w: 52, h: 22 },
+  /** Placed smelters sit right of the belt; the arm reaches from the box's left edge to the belt (M17). */
+  smelter: { x: 656, w: 84, h: 22 },
+  tray: { x: 800, w: 100 },
+  /** A Compactor box on the belt (it is pad-sized: the old pad box). */
+  machine: { w: 52, h: 22 },
   shop: { x: 960, w: 320 },
   testPanel: { x: 0, w: 280 },
 };

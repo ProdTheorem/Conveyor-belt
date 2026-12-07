@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
-import { CARD_IDS, CardId, createState, placePad, tick, addDebugCoins, SimState } from '../src/sim/sim';
+import { CARD_IDS, CardId, createState, placeSmelter, tick, addDebugCoins, SimState } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { applyCard, availableCards, cardMaxed, currentOffer, pickCard } from '../src/sim/cards';
 import { offlineReward, goOffline, collectOffline } from '../src/sim/offline';
@@ -27,23 +27,24 @@ function fresh(seed = 7): SimState {
   return createState(openSettings(), seed);
 }
 
-/** 1 miner, no pads used: all iron. The belt is a few levels up, so the miner is under the supply cap. */
+/** 1 miner, no smelters used: all iron. The belt is a few levels up, so the miner is under the supply cap. */
 function plain(): SimState {
   const s = fresh();
   s.levels.beltSpeed = 5;
   return s;
 }
 
-/** 6 miners, `pads` pads on the bottom slots, gold unlocked: pads do the merging. */
-function padded(pads = 2, beltLevels = 0): SimState {
+/** 6 miners, `n` iron smelters on the bottom slots, gold unlocked: the smelters make copper. */
+function padded(n = 2, beltLevels = 0): SimState {
+  const pads = n;
   const s = fresh();
   s.coins = 1e9;
   buy(s, 'miners', 'max');
-  while (s.pads.length < pads) buy(s, 'pads');
+  while (s.smelters.length < pads) buy(s, 'smelters');
   buy(s, 'tierUnlock');
   for (let k = 0; k < beltLevels; k++) buy(s, 'beltSpeed');
   buy(s, 'minerSpeed', 'max');
-  for (let i = 0; i < pads; i++) placePad(s, i, 22 - i);
+  for (let i = 0; i < pads; i++) placeSmelter(s, i, 22 - i);
   return s;
 }
 
@@ -54,19 +55,17 @@ function padded(pads = 2, beltLevels = 0): SimState {
 const SCENARIOS: Record<CardId, { build: () => SimState; after?: (s: SimState) => void; measure?: (s: SimState) => number }> = {
   // 1 miner at 1 drop/s, under the supply cap: +25% drops.
   minerRate: { build: plain },
-  // 2 miners, belt at 10 slots/s (cap raised for the scenario), 3 pads, hold 8: the pads let some items go
-  // before a third arrives. +8 ticks catches more of them.
-  padHold: {
+  // M17: 2 miners, belt at 10 slots/s (cap raised for the scenario), 1 iron smelter: it can't take every iron
+  // that passes. Smelting faster takes more of them.
+  smeltSpeed: {
     build: () => {
       const s = fresh();
       s.settings.beltSpeedCap = 20;
       s.coins = 1e9;
       buy(s, 'miners');
-      while (s.pads.length < 3) buy(s, 'pads');
-      buy(s, 'tierUnlock');
       for (let k = 0; k < 9; k++) buy(s, 'beltSpeed');
       buy(s, 'minerSpeed', 'max');
-      for (let i = 0; i < 3; i++) placePad(s, i, 22 - i);
+      placeSmelter(s, 0, 22);
       s.coins = 0;
       return s;
     },
@@ -81,8 +80,16 @@ const SCENARIOS: Record<CardId, { build: () => SimState; after?: (s: SimState) =
     build: () => { const s = plain(); run(s, 75); return s; },
     measure: (s) => offlineReward(s, 12 * HOUR)!.coins / (12 * HOUR),
   },
-  // 2 placed pads vs 3: the free pad goes on the next slot up.
-  freePad: { build: () => padded(2, 9), after: (s) => placePad(s, s.pads.length - 1, 20) },
+  // 2 iron smelters vs 2 + 1: the free smelter goes below them and smelts their copper into gold.
+  freeSmelter: {
+    build: () => padded(2, 9),
+    after: (s) => {
+      const i = s.smelters.length - 1;
+      placeSmelter(s, 0, 20); // the iron smelters move up to 20 and 21
+      placeSmelter(s, i, 22);
+      s.smelters[i].tier = 1;
+    },
+  },
 };
 
 describe('M6 cards', () => {
@@ -128,12 +135,12 @@ describe('M6 cards', () => {
       expect(s.cardsPicked.filter((c) => c === id).length).toBeLessThanOrEqual(s.settings.cards[id].max);
     }
     expect(s.miners.length).toBeLessThanOrEqual(s.settings.minerCountMax);
-    expect(s.pads.length).toBeLessThanOrEqual(s.settings.padsMax);
-    // A free pad is not offered at the pad limit.
+    expect(s.smelters.length).toBeLessThanOrEqual(s.settings.smelter.max);
+    // A free smelter is not offered at the smelter limit.
     const t = fresh();
     t.coins = 1e9;
-    buy(t, 'pads', 'max');
-    expect(cardMaxed(t, 'freePad')).toBe(true);
+    buy(t, 'smelters', 'max');
+    expect(cardMaxed(t, 'freeSmelter')).toBe(true);
   });
 
   it('(T) the same seed gives the same offers', () => {

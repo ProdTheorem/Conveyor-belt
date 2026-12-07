@@ -1,11 +1,11 @@
 // Save files (CLAUDE.md §6). Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { CharmId, OfflineReward, Order, SealLevels, SimState, Tier, Vein } from './sim';
+import type { BlueprintEntry, CharmId, OfflineReward, Order, SealLevels, SimState, Tier, Vein } from './sim';
 import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
 import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
 
-export const SAVE_VERSION = 11;
+export const SAVE_VERSION = 12;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -23,17 +23,20 @@ export interface SaveData {
   lifetimeCoins: number;
   diamondsSold: number;
   diamondsSoldRun: number;
-  levels: { minerSpeed: number; beltSpeed: number; padHold: number; deepDrill: number };
+  levels: { minerSpeed: number; beltSpeed: number; smeltSpeed: number; deepDrill: number };
   tierCap: Tier;
   slots: (Tier | null)[];
   machines: (
-    | { type: 'pad'; slot: number | null; timer: number; filter: Tier | null; charge: number; boosts: number }
+    | {
+      type: 'smelter'; slot: number | null; tier: Tier; bin: number; busy: boolean; progress: number;
+      ready: Tier[]; charge: number; boosts: number;
+    }
     | { type: 'compactor'; slot: number | null; tier: Tier; count: number }
   )[];
   miners: { slot: number; progress: number }[];
   cardsPicked: string[];
   factoryLevelKept: number;
-  blueprint: number[] | null;
+  blueprint: BlueprintEntry[] | null;
   /** M13: this run's rock seed, its rocks, its vein, and whether a vein choice is waiting. */
   rockSeed: number;
   rocks: number[];
@@ -106,13 +109,13 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     tierCap: s.tierCap,
     slots: [...s.slots],
     machines: [
-      ...s.pads.map((p) => ({ type: 'pad' as const, slot: p.slot, timer: p.timer, filter: p.filter, charge: p.charge, boosts: p.boosts })),
+      ...s.smelters.map((m) => ({ type: 'smelter' as const, ...m, ready: [...m.ready] })),
       ...s.compactors.map((c) => ({ type: 'compactor' as const, slot: c.slot, tier: c.tier, count: c.count })),
     ],
     miners: s.miners.map((m) => ({ slot: m.slot, progress: m.progress })),
     cardsPicked: [...s.cardsPicked],
     factoryLevelKept: s.factoryLevelKept,
-    blueprint: s.blueprint ? [...s.blueprint] : null,
+    blueprint: s.blueprint ? s.blueprint.map((e) => ({ ...e })) : null,
     rockSeed: s.rockSeed,
     rocks: [...s.rocks],
     vein: s.vein,
@@ -232,6 +235,27 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
     arrivalRates: (d.tierMerges as number[]).map(() => 0),
     arrivalBucket: (d.tierMerges as number[]).map(() => 0),
   }),
+  // v12 (M17 Arms and Smelters): pads became smelters. Each pad is a smelter on the same slot, empty, smelting the
+  // Depth ore (below the cap); Pad hold levels carry over as Smelter speed levels (both max 15); the blueprint keeps
+  // its slots with that recipe. Cards, charm and Seal upgrades keep their places under the new names.
+  11: (d) => {
+    const tier = Math.max(0, Math.min(d.depth ?? 0, (d.tierCap ?? 1) - 1));
+    const rename = (c: string) => ({ padHold: 'smeltSpeed', freePad: 'freeSmelter' } as Record<string, string>)[c] ?? c;
+    const { padHold, ...levels } = d.levels;
+    const { padMax, padHold: sealHold, ...seals } = d.sealLevels;
+    return {
+      ...d,
+      levels: { ...levels, smeltSpeed: Math.min(padHold ?? 0, 15) },
+      machines: d.machines.map((m: any) => (m.type === 'pad'
+        ? { type: 'smelter', slot: m.slot, tier, bin: 0, busy: false, progress: 0, ready: [], charge: 0, boosts: 0 }
+        : m)),
+      blueprint: d.blueprint ? d.blueprint.map((slot: number) => ({ slot, tier })) : null,
+      cardsPicked: d.cardsPicked.map(rename),
+      cardOffer: d.cardOffer ? d.cardOffer.map(rename) : null,
+      charms: d.charms.map((c: string | null) => (c === 'padPops' ? 'hotSmelt' : c)),
+      sealLevels: { smelterMax: padMax ?? 0, smeltSpeed: sealHold ?? 0, ...seals },
+    };
+  },
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -258,16 +282,18 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.tierCap = d.tierCap;
   s.slots = [...d.slots];
   s.moved = new Array(s.slots.length).fill(false);
-  s.pads = [];
+  s.smelters = [];
   s.compactors = [];
   for (const m of d.machines) {
-    if (m.type === 'pad') s.pads.push({ slot: m.slot, timer: m.timer, filter: m.filter, charge: m.charge, boosts: m.boosts });
-    else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
+    if (m.type === 'smelter') {
+      const { type: _type, ...rest } = m;
+      s.smelters.push({ ...rest, ready: [...rest.ready] });
+    } else s.compactors.push({ slot: m.slot, tier: m.tier, count: m.count });
   }
   s.miners = d.miners.map((m) => ({ slot: m.slot, progress: m.progress }));
   s.cardsPicked = [...d.cardsPicked];
   s.factoryLevelKept = d.factoryLevelKept;
-  s.blueprint = d.blueprint ? [...d.blueprint] : null;
+  s.blueprint = d.blueprint ? d.blueprint.map((e) => ({ ...e })) : null;
   s.rockSeed = d.rockSeed;
   s.rocks = [...d.rocks];
   s.vein = d.vein;

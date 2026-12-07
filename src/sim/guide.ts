@@ -1,15 +1,15 @@
 // Onboarding guide (SPEC_PHASE2 M15): 5 steps on a new save, skippable. Pure simulation: never import Phaser here.
 import type { SimState } from './sim';
-import { canPlacePad, placePad } from './sim';
+import { canPlaceSmelter, placeSmelter } from './sim';
 import type { ShopTab } from './shop';
 import { TABS } from './shop';
 
-export const GUIDE_STEPS = ['pop', 'pad', 'miner', 'belt', 'tabs'] as const;
+export const GUIDE_STEPS = ['smelt', 'smelter', 'miner', 'belt', 'tabs'] as const;
 export type GuideStep = (typeof GUIDE_STEPS)[number];
 
 export const GUIDE_TEXT: Record<GuideStep, string> = {
-  pop: 'Three irons in a row pop into copper. Your free pad holds an iron until two more arrive. Watch it pop!',
-  pad: 'Buy a pad in the Machines tab, then drag it from the tray onto the belt, just above your first pad.',
+  smelt: 'Your free smelter\'s arm grabs irons off the belt. Three irons smelt into one copper, and the arm puts it back. Watch!',
+  smelter: 'Buy a smelter in the Machines tab and drag it beside the belt. Click a smelter to change what it smelts.',
   miner: 'Buy a second miner in the Miners tab. More ore, more pops.',
   belt: 'Buy Belt speed in the Belt tab. A faster belt moves more items to the Vault.',
   tabs: 'Last one: open each shop tab (Miners, Belt, Machines) to see what you can buy.',
@@ -20,14 +20,14 @@ export function guideStep(s: SimState): GuideStep | null {
   return GUIDE_STEPS[s.guideStep] ?? null;
 }
 
-/** Pads placed on the belt. */
-const placedPads = (s: SimState) => s.pads.filter((p) => p.slot !== null).length;
+/** Smelters placed beside the belt. */
+const placedSmelters = (s: SimState) => s.smelters.filter((m) => m.slot !== null).length;
 
 /** True once the step's task is done. `tabsSeen`: shop tabs opened while the "tabs" step showed. */
 function stepDone(s: SimState, step: GuideStep, tabsSeen: ReadonlySet<ShopTab>): boolean {
   switch (step) {
-    case 'pop': return s.tierMerges.some((n) => n > 0);
-    case 'pad': return placedPads(s) >= 2;
+    case 'smelt': return s.tierMerges.some((n) => n > 0);
+    case 'smelter': return placedSmelters(s) >= 2;
     case 'miner': return s.miners.length >= 2;
     case 'belt': return s.levels.beltSpeed >= 1;
     case 'tabs': return TABS.every((t) => tabsSeen.has(t));
@@ -49,15 +49,16 @@ export function skipGuide(s: SimState): void {
 }
 
 /**
- * A new save: the free pad starts on the belt, on the lowest free slot from guide.padSlot up to guide.padSlotMin
- * (a rock may sit on slot 22), so the first pop comes without help. Returns the slot, or null if none was free.
+ * A new save: the free smelter starts beside the belt, on the lowest free slot from guide.smelterSlot up to
+ * guide.smelterSlotMin (a rock may sit on slot 22), so the first smelt comes without help. Returns the slot, or null
+ * if none was free.
  */
 export function startNewGame(s: SimState): number | null {
   const g = s.settings.guide;
-  if (s.pads.length === 0) return null;
-  for (let slot = g.padSlot; slot >= g.padSlotMin; slot--) {
-    if (canPlacePad(s, 0, slot)) {
-      placePad(s, 0, slot);
+  if (s.smelters.length === 0) return null;
+  for (let slot = g.smelterSlot; slot >= g.smelterSlotMin; slot--) {
+    if (canPlaceSmelter(s, 0, slot)) {
+      placeSmelter(s, 0, slot);
       return slot;
     }
   }

@@ -1,11 +1,12 @@
 // Balance bot (SPEC_PHASE2 M10): plays the whole game on the headless sim, tick by tick, with a simple
 // strategy, and logs every new kind of purchase or choice. Pure simulation: never import Phaser here.
 import type { Settings } from './settings';
-import type { CardId, CharmId, SimState, VeinId } from './sim';
+import type { CardId, CharmId, SimState, Tier, VeinId } from './sim';
 import {
-  createState, tick, placePad, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
-  minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, padHoldTicks, diamondsPerSecond, minersBlocked,
-  removePad, isRock, addMiner, beltCap, newPad, compactorOutput, setCharm, rerollOrder, orderStale,
+  createState, tick, placeSmelter, placeCompactor, setCompactorTier, removeCompactor, compactorTiers, minerTier,
+  minerRateRaw, minerRateCap, TIER_NAMES, beltSpeed, minerRate, smeltSeconds, diamondsPerSecond, minersBlocked,
+  removeSmelter, isRock, addMiner, beltCap, newSmelter, compactorOutput, setCharm, rerollOrder, orderStale,
+  setSmelterTier, supplyCap, smelterInputRate, smeltersMax,
 } from './sim';
 import { SealUpgradeId, buySeal, sealCost, sealMaxed } from './seals';
 import { pickVein, veinRocks } from './veins';
@@ -56,8 +57,13 @@ export interface BotResult {
 
 const DAY = 86400;
 
-/** Pads the bot places: a run of this many nearest the Vault. */
-const BOT_PADS = 6;
+/** Smelters the bot places (M17): a run of up to this many nearest the Vault, as many as it may own. */
+const BOT_SMELTERS = 8;
+
+/** Smelters the bot wants now: BOT_SMELTERS, or fewer when it may not own that many. */
+function botSmelterCount(s: SimState): number {
+  return Math.min(BOT_SMELTERS, smeltersMax(s));
+}
 
 /** Machine slots without a rock, nearest the Vault first. */
 function openSlots(s: SimState): number[] {
@@ -66,11 +72,37 @@ function openSlots(s: SimState): number[] {
   return out;
 }
 
-/** Benchmark for layouts: a mid-game belt (6 miners, speed, hold) run for warm-up + measure game seconds. */
-const BENCH = { beltSpeed: 10, padHold: 64, warmSeconds: 60, measureSeconds: 120 };
+/** Benchmark for layouts: a mid-game belt (6 miners, speed, smelter speed) run for warm-up + measure game seconds. */
+const BENCH = { beltSpeed: 10, smeltSpeed: 8, warmSeconds: 60, measureSeconds: 120 };
 const layoutCache = new Map<string, number[]>();
 
-/** Coins earned in the benchmark with pads on `layout`, on this run's rocks and Depth. */
+/**
+ * Recipes for `n` smelters in a chain (M17), top of the belt first: the Depth ore at the top, each tier below it
+ * smelting what the one above makes, up to the tier below the cap. Each tier gets one smelter first (from the ore
+ * up, so a short chain still starts at the ore); the rest go where the input per smelter is highest: tier k gets
+ * about supply / 3^k items per second, and one smelter takes smelterInputRate.
+ */
+export function botRecipes(s: SimState, n: number): Tier[] {
+  const lo = minerTier(s);
+  const hi = s.tierCap - 1;
+  if (hi < lo || n <= 0) return [];
+  const batch = s.settings.smelter.batch;
+  const per = smelterInputRate(s);
+  const need = (t: Tier) => supplyCap(s) / Math.pow(batch, t - lo) / per;
+  const count = new Map<Tier, number>();
+  let left = n;
+  for (let t = lo; t <= hi && left > 0; t++, left--) count.set(t, 1);
+  while (left-- > 0) {
+    let best = lo;
+    for (let t = lo; t <= hi; t++) if (count.has(t) && need(t) / count.get(t)! > need(best) / count.get(best)!) best = t;
+    count.set(best, count.get(best)! + 1);
+  }
+  const out: Tier[] = [];
+  for (let t = lo; t <= hi; t++) for (let k = 0; k < (count.get(t) ?? 0); k++) out.push(t);
+  return out;
+}
+
+/** Coins earned in the benchmark with smelters on `layout` (top slot first), on this run's rocks and Depth. */
 export function layoutScore(s: SimState, layout: number[]): number {
   // M16: no orders in the benchmark: they pay in bursts, which would make a short measure noisy.
   const b = createState({ ...s.settings, orders: { ...s.settings.orders, enabled: false } }, 1);
@@ -81,9 +113,10 @@ export function layoutScore(s: SimState, layout: number[]): number {
   while (b.miners.length < s.settings.minerCountMax) addMiner(b);
   while (beltSpeed(b) < BENCH.beltSpeed && beltSpeed(b) < beltCap(b)) b.levels.beltSpeed++;
   b.levels.minerSpeed = 40; // supply-capped: miners drop as fast as the belt allows
-  b.levels.padHold = Math.max(0, Math.ceil((BENCH.padHold - s.settings.padHoldTicks) / s.settings.padHoldStep));
-  b.pads = layout.map(() => newPad());
-  layout.forEach((slot, i) => placePad(b, i, slot));
+  b.levels.smeltSpeed = BENCH.smeltSpeed;
+  const recipes = botRecipes(b, layout.length);
+  b.smelters = layout.map((_, i) => newSmelter(b, recipes[i]));
+  layout.forEach((slot, i) => placeSmelter(b, i, slot));
   const warm = b.time + BENCH.warmSeconds;
   while (b.time < warm) tick(b);
   const coins = b.lifetimeCoins;
@@ -93,19 +126,18 @@ export function layoutScore(s: SimState, layout: number[]): number {
 }
 
 /**
- * The bot's best pad layout (M13): of the runs of BOT_PADS free slots (rocks skipped) from the Vault upward,
- * the one that earns most in the benchmark. Rocks split a run of pads, so a run higher up the belt can beat
- * the slots nearest the Vault. Cached per rock layout and Depth.
+ * The bot's best smelter layout (M13, M17): of the runs of n free slots (rocks skipped) from the Vault upward,
+ * the one that earns most in the benchmark, top slot first. Cached per rock layout, Depth and n.
  */
-export function botPadLayout(s: SimState): number[] {
-  const key = `${s.rocks.join(',')}|${s.depth}`;
+export function botSmelterLayout(s: SimState, n = botSmelterCount(s)): number[] {
+  const key = `${s.rocks.join(',')}|${s.depth}|${n}`;
   const hit = layoutCache.get(key);
   if (hit) return hit;
   const open = openSlots(s);
-  let best = open.slice(0, BOT_PADS);
+  let best = open.slice(0, n).reverse();
   let bestScore = -Infinity;
-  for (let k = 0; k + BOT_PADS <= open.length && k <= BOT_PADS; k++) {
-    const layout = open.slice(k, k + BOT_PADS);
+  for (let k = 0; k + n <= open.length && k <= n; k++) {
+    const layout = open.slice(k, k + n).reverse();
     const score = layoutScore(s, layout);
     if (score > bestScore * 1.001) { best = layout; bestScore = score; }
   }
@@ -113,14 +145,14 @@ export function botPadLayout(s: SimState): number[] {
   return best;
 }
 
-/** Compactor slots: the next free slots above the pads, one slot apart (they were 16 and 14 on an open belt). */
+/** Compactor slots: the next free slots above the smelters, one slot apart. */
 function compactorSlots(s: SimState): number[] {
-  const layout = botPadLayout(s);
+  const layout = botSmelterLayout(s);
   const top = Math.min(...layout);
   const out: number[] = [];
   for (const i of openSlots(s)) {
-    // Above the pads only: a Compactor below them (a free slot the layout skipped) sends its output straight to
-    // the Vault, unmerged.
+    // Above the smelters only: a Compactor below them (a free slot the layout skipped) sends its output straight
+    // to the Vault, unsmelted.
     if (i >= top || (out.length > 0 && out[out.length - 1] - i < 2)) continue;
     out.push(i);
     if (out.length === 2) break;
@@ -128,37 +160,36 @@ function compactorSlots(s: SimState): number[] {
   return out;
 }
 
-/** Rocks in the bottom pad area (rocks.bottomFrom..bottomTo) a vein would bring. */
+/** Rocks in the bottom smelter area (rocks.bottomFrom..bottomTo) a vein would bring. */
 function bottomRocks(s: SimState, id: VeinId): number {
   const r = s.settings.rocks;
   return veinRocks(s, id).filter((i) => i >= r.bottomFrom && i <= r.bottomTo).length;
 }
 
-/** Vein pick: Rich when its rocks leave the pad area nearly open, otherwise Wide. */
+/** Vein pick: Rich when its rocks leave the smelter area nearly open, otherwise Wide. */
 function chooseVein(s: SimState): VeinId {
   return bottomRocks(s, 'rich') <= 2 ? 'rich' : 'wide';
 }
 
 /** Card picks, best first. */
 const CARD_PRIORITY: CardId[] = [
-  'minerRate', 'beltLevel', 'padHold', 'vault', 'freeMiner', 'ironValue', 'offlineCap', 'freePad',
+  'minerRate', 'beltLevel', 'smeltSpeed', 'vault', 'freeMiner', 'ironValue', 'offlineCap', 'freeSmelter',
 ];
 
 /**
- * Charms (M15) the bot puts in its slots as they open. Only Pad Pops: the bot's Depth 0 layout (Compactors on
- * iron) makes almost no diamonds, so its first Smelt Down rests on the offline diamond average, and the other
- * charms shift its timing enough to stall it there in some seeds (seed 1 with Pad Pops + Tight Press + Side
- * Chute: no Smelt Down in 40 days). Twin Drop and Copper as Iron stalled it on their own; Lucky Pop took 31 days.
+ * Charms (M15) the bot puts in its slots as they open. Only Hot Smelt (Pad Pops before M17): with pads, the other
+ * charms shifted the bot's timing enough to stall its first Smelt Down in some seeds, so it kept to the one charm
+ * that pays steadily. Not re-measured with smelters.
  */
-const CHARM_PRIORITY: CharmId[] = ['padPops'];
+const CHARM_PRIORITY: CharmId[] = ['hotSmelt'];
 
 /**
  * Seal upgrades (M16) the bot buys, cheapest first. More order slots and miner rate pay most; the Foreman then
- * rerolls stale orders for it. Pad max is left out: the bot places BOT_PADS pads, fewer than padsMax.
+ * rerolls stale orders for it. Smelter max is bought last: the bot places BOT_SMELTERS smelters, the same as smelter.max.
  */
 const BOT_REROLL_WAIT = 5;
 
-const SEAL_WANT: SealUpgradeId[] = ['orderSlot', 'minerRate', 'padHold'];
+const SEAL_WANT: SealUpgradeId[] = ['orderSlot', 'minerRate', 'smeltSpeed', 'smelterMax'];
 
 /**
  * Upgrades the bot considers, with a weight on their price (lower = bought sooner). Tier unlocks up to diamond
@@ -167,10 +198,10 @@ const SEAL_WANT: SealUpgradeId[] = ['orderSlot', 'minerRate', 'padHold'];
 const WANT: { id: UpgradeId; weight: number }[] = [
   { id: 'tierUnlock', weight: 0.5 },
   { id: 'miners', weight: 1 },
-  { id: 'pads', weight: 1 },
+  { id: 'smelters', weight: 1 },
   { id: 'beltSpeed', weight: 1 },
   { id: 'minerSpeed', weight: 1 },
-  { id: 'padHold', weight: 1 },
+  { id: 'smeltSpeed', weight: 1 },
   { id: 'deepDrill', weight: 1 },
   { id: 'compactors', weight: 1 },
 ];
@@ -182,9 +213,8 @@ function compactorsMakeDiamonds(s: SimState): boolean {
 }
 
 /**
- * The bot runs Compactors from Depth 1 on. At Depth 0 they absorb the iron the pads merge, breaking up the runs:
- * on seed 1's rocks, diamonds/s fell from 0.055 to 0 with two iron Compactors (M16 check), and the first
- * Smelt Down came only from a lucky offline diamond average.
+ * The bot runs Compactors from Depth 1 on. At Depth 0 they would absorb the iron its smelter chain needs (with pads, two
+ * iron Compactors took seed 1's diamonds/s from 0.055 to 0).
  */
 function useCompactors(s: SimState): boolean {
   return s.depth > 0 && compactorTiers(s).includes(minerTier(s));
@@ -195,12 +225,11 @@ function useful(s: SimState, id: UpgradeId): boolean {
   switch (id) {
     // More miners always help: they share the supply cap, so each drops less often and blocks less.
     case 'miners': return true;
-    case 'pads': return s.pads.length < BOT_PADS;
+    case 'smelters': return s.smelters.length < botSmelterCount(s);
     case 'deepDrill': return minerRateRaw(s) < minerRateCap(s) - 1e-9;
     case 'compactors': return useCompactors(s);
-    // Prism and Starstone (M14): a pad then holds diamonds for a merge, and diamonds a Compactor emits mid-belt
-    // queue up behind it (at Depth 2, gold → diamond, diamonds/s fell from 0.92 to 0.44). So the bot skips them
-    // while its Compactors make diamonds.
+    // Prism and Starstone (M14): skipped while the bot's Compactors make diamonds (with pads, the unlock made
+    // diamonds queue mid-belt and halved diamonds/s at Depth 2). Kept with smelters; the bot still hits its window.
     case 'tierUnlock': return s.tierCap < s.settings.diamondTier || !compactorsMakeDiamonds(s);
     default: return true;
   }
@@ -223,15 +252,22 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
   };
 
   const placeMachines = () => {
-    const layout = botPadLayout(s);
-    // A pad off the layout (restored from a blueprint onto another run's slot) goes back to the tray.
-    s.pads.forEach((p, i) => {
-      if (p.slot !== null && !layout.includes(p.slot)) removePad(s, i);
+    // The chain for the smelters owned now, on the top slots of the best layout's run nearest the Vault.
+    const full = botSmelterLayout(s);
+    const layout = full.slice(full.length - Math.min(s.smelters.length, full.length));
+    const recipes = botRecipes(s, layout.length);
+    // A smelter off the layout (restored from a blueprint onto another run's slot) goes back to the tray.
+    s.smelters.forEach((m, i) => {
+      if (m.slot !== null && !layout.includes(m.slot)) removeSmelter(s, i);
     });
-    s.pads.forEach((p, i) => {
-      if (p.slot !== null) return;
-      const free = layout.find((slot) => !s.pads.some((q) => q.slot === slot));
-      if (free !== undefined) placePad(s, i, free);
+    s.smelters.forEach((m, i) => {
+      if (m.slot !== null) return;
+      const free = layout.find((slot) => !s.smelters.some((q) => q.slot === slot));
+      if (free !== undefined) placeSmelter(s, i, free);
+    });
+    s.smelters.forEach((m, i) => {
+      const k = m.slot === null ? -1 : layout.indexOf(m.slot);
+      if (k >= 0 && recipes[k] !== undefined && m.tier !== recipes[k]) setSmelterTier(s, i, recipes[k]);
     });
     const compSlots = compactorSlots(s);
     const tier = minerTier(s);
@@ -324,8 +360,8 @@ export function runBot(settings: Settings, options: Partial<BotOptions> = {}): B
       t += s.time - before;
       if (t >= nextDayLog) {
         log.push(`day ${(t / DAY).toFixed(0)}: diamonds ${Math.floor(s.diamondsSold)}, Depth ${s.depth}, Factory Lv ${s.factoryLevelKept + s.cardsPicked.length}` +
-          ` | belt ${beltSpeed(s).toFixed(1)} rate ${minerRate(s).toFixed(2)} miners ${s.miners.length} hold ${padHoldTicks(s)}` +
-          ` pads ${s.pads.map((p) => p.slot).join(',')} comp ${s.compactors.map((c) => `${c.slot}:${c.tier}`).join(',')}` +
+          ` | belt ${beltSpeed(s).toFixed(1)} rate ${minerRate(s).toFixed(2)} miners ${s.miners.length} smelt ${smeltSeconds(s).toFixed(2)}s` +
+          ` smelters ${s.smelters.map((m) => `${m.slot}:${m.tier}`).join(',')} comp ${s.compactors.map((c) => `${c.slot}:${c.tier}`).join(',')}` +
           ` d/s ${diamondsPerSecond(s).toFixed(2)} blocked ${(minersBlocked(s) * 100).toFixed(0)}% cards ${s.cardsPicked.join(',')}`);
         nextDayLog += DAY;
       }

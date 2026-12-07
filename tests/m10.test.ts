@@ -2,8 +2,8 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { defaultSettings } from '../src/sim/settings';
 import { openSettings } from './helpers';
 import {
-  createState, tick, placePad, placeCompactor, beltCap, minerRate, minerRateRaw, minerRateCap, minerTier, minersBlocked,
-  itemValue, milestoneAt, padAt, SimState,
+  createState, tick, placeSmelter, placeCompactor, beltCap, minerRate, minerRateRaw, minerRateCap, minerTier, minersBlocked,
+  itemValue, milestoneAt, smelterAt, SimState,
 } from '../src/sim/sim';
 import { buy, costAt, level, maxLevel, isMaxed } from '../src/sim/shop';
 import { applyCard, factoryLevel } from '../src/sim/cards';
@@ -172,7 +172,7 @@ describe('M10: Cores, Depth 3, cards', () => {
     smeltTimes(s, 1);
     expect(s.cardsPicked).toEqual([]);
     expect(factoryLevel(s)).toBe(2);
-    applyCard(s, 'padHold');
+    applyCard(s, 'smeltSpeed');
     smeltTimes(s, 1);
     expect(factoryLevel(s)).toBe(3);
   });
@@ -197,21 +197,23 @@ describe('M10: Cores, Depth 3, cards', () => {
 });
 
 describe('M10: Blueprint', () => {
-  /** A run with pads on `slots`, smelted with enough coins kept aside to test restoring. */
+  /** A run with smelters (iron recipe) on `slots`, smelted with enough coins kept aside to test restoring. */
   function smeltedWith(slots: number[]): SimState {
     const s = createState(openSettings(), 6);
     s.coins = 1e12;
-    buy(s, 'pads', 'max');
-    slots.forEach((slot, i) => placePad(s, i, slot));
+    buy(s, 'smelters', 'max');
+    slots.forEach((slot, i) => placeSmelter(s, i, slot));
     smeltTimes(s, 1);
     return s;
   }
 
-  it('(T) Blueprint restores the same pad slots, minus blocked ones', () => {
+  const entries = (slots: number[]) => slots.map((slot) => ({ slot, tier: 0 }));
+
+  it('(T) Blueprint restores the same smelter slots, minus blocked ones', () => {
     const layout = [22, 21, 19, 16, 11, 4];
     const s = smeltedWith(layout);
-    expect(s.blueprint).toEqual([...layout].sort((a, b) => a - b));
-    expect(s.pads.every((p) => p.slot === null)).toBe(true);
+    expect(s.blueprint).toEqual(entries([...layout].sort((a, b) => a - b)));
+    expect(s.smelters.every((p) => p.slot === null)).toBe(true);
     // Block slot 16 with a Compactor.
     s.coins = 1e9;
     buy(s, 'compactors');
@@ -221,70 +223,44 @@ describe('M10: Blueprint', () => {
     const placed = restoreBlueprint(s);
     const want = layout.filter((x) => x !== 16);
     expect([...placed].sort((a, b) => a - b)).toEqual([...want].sort((a, b) => a - b));
-    expect(s.pads.filter((p) => p.slot !== null).map((p) => p.slot).sort((a, b) => a! - b!)).toEqual([...want].sort((a, b) => a - b));
-    expect(padAt(s, 16)).toBeUndefined();
-    // Normal prices: 1 free pad, then 4 bought at 25 × 3^n.
+    expect(s.smelters.filter((p) => p.slot !== null).map((p) => p.slot).sort((a, b) => a! - b!)).toEqual([...want].sort((a, b) => a - b));
+    expect(smelterAt(s, 16)).toBeUndefined();
+    // Normal prices: 1 free smelter, then 4 bought at 25 × 3^n.
     let paid = 0;
-    for (let n = 0; n < want.length - 1; n++) paid += costAt(s, 'pads', n);
+    for (let n = 0; n < want.length - 1; n++) paid += costAt(s, 'smelters', n);
     expect(coins - s.coins).toBeCloseTo(paid, 6);
-    expect(level(s, 'pads')).toBe(want.length - 1);
-    expect(blueprintMissing(s)).toEqual([16]);
+    expect(level(s, 'smelters')).toBe(want.length - 1);
+    expect(blueprintMissing(s)).toEqual(entries([16]));
   });
 
   it('places what you can afford, nearest the Vault first, and finishes later', () => {
     const s = smeltedWith([22, 20, 18]);
-    s.coins = costAt(s, 'pads', 0); // the free pad plus one bought
+    s.coins = costAt(s, 'smelters', 0); // the free smelter plus one bought
     expect(restoreBlueprint(s)).toEqual([22, 20]);
     expect(s.coins).toBe(0);
-    expect(blueprintMissing(s)).toEqual([18]);
-    s.coins = costAt(s, 'pads', 1);
+    expect(blueprintMissing(s)).toEqual(entries([18]));
+    s.coins = costAt(s, 'smelters', 1);
     expect(restoreBlueprint(s)).toEqual([18]);
     expect(blueprintMissing(s)).toEqual([]);
   });
 
-  it('a pad that sits on a blueprint slot already counts as restored', () => {
+  it('a smelter that sits on a blueprint slot already counts as restored', () => {
     const s = smeltedWith([22, 21]);
-    placePad(s, 0, 22);
+    placeSmelter(s, 0, 22);
     s.coins = 1e9;
     expect(restoreBlueprint(s)).toEqual([21]);
   });
 });
 
-describe('M10: pads never jam the belt', () => {
-  it('a same-tier pair with a higher tier behind it is let go; a lower tier behind it is held', () => {
-    const st = openSettings();
-    const s = createState(st, 1);
-    s.miners.length = 0;
-    s.tierCap = 4;
-    placePad(s, 0, 21);
-    // Emerald, emerald, diamond (slots 21, 20, 19): the pair can never become three.
-    s.slots[21] = 3;
-    s.slots[20] = 3;
-    s.slots[19] = 4;
-    s.pads[0].timer = 50;
-    tick(s);
-    expect(s.slots[22]).toBe(3);
-    // Emerald, emerald, gold: three golds behind can still merge into the third emerald, so it holds.
-    const t = createState(st, 1);
-    t.miners.length = 0;
-    t.tierCap = 4;
-    placePad(t, 0, 21);
-    t.slots[21] = 3;
-    t.slots[20] = 3;
-    t.slots[19] = 2;
-    t.pads[0].timer = 50;
-    tick(t);
-    expect(t.slots[21]).toBe(3);
-    expect(t.slots[22]).toBeNull();
-  });
-
+// M17: the pad jam rule left with the pads (smelters never stop an item); the flow check stays.
+describe('M10: the belt never jams', () => {
   it('a full Depth 3 belt keeps flowing: no long blocked spells', () => {
     const s = createState(openSettings(), 1);
     s.coins = 1e15;
     smeltTimes(s, 6);
     s.coins = 1e15;
-    for (const id of ['miners', 'beltSpeed', 'tierUnlock', 'pads', 'padHold', 'minerSpeed'] as const) buy(s, id, 'max');
-    for (let i = 0; i < 6; i++) placePad(s, i, 22 - i);
+    for (const id of ['miners', 'beltSpeed', 'tierUnlock', 'smelters', 'smeltSpeed', 'minerSpeed'] as const) buy(s, id, 'max');
+    for (let i = 0; i < 6; i++) placeSmelter(s, i, 22 - i);
     let worst = 0;
     for (let k = 0; k < 60; k++) {
       run(s, 10);
@@ -299,9 +275,9 @@ describe('M10: save v5', () => {
   it('Deep Drill, Factory Level kept and the blueprint survive save and load', () => {
     const s = createState(openSettings(), 8);
     s.coins = 1e9;
-    buy(s, 'pads', 'max');
-    placePad(s, 0, 22);
-    placePad(s, 1, 19);
+    buy(s, 'smelters', 'max');
+    placeSmelter(s, 0, 22);
+    placeSmelter(s, 1, 19);
     applyCard(s, 'vault');
     smeltTimes(s, 1);
     s.coins = 1e7;
@@ -310,7 +286,7 @@ describe('M10: save v5', () => {
     const { state } = loadGame(openSettings(), json, 1000);
     expect(state.levels.deepDrill).toBe(1);
     expect(factoryLevel(state)).toBe(1);
-    expect(state.blueprint).toEqual([19, 22]);
+    expect(state.blueprint).toEqual([{ slot: 19, tier: 0 }, { slot: 22, tier: 0 }]);
     expect(saveJson(state, defaultPrefs(state.settings), 1000)).toBe(json);
   });
 

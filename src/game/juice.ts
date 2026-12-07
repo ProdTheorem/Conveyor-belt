@@ -11,6 +11,8 @@ type Wrap = <T extends Phaser.GameObjects.GameObject>(o: T) => T;
 interface Ring { x: number; y: number; start: number; radius: number; color: number }
 
 const BELT_CX = LAYOUT.beltX + LAYOUT.beltW / 2;
+/** Centre of a placed smelter's box (M17). */
+const SMELTER_CX = LAYOUT.smelter.x + LAYOUT.smelter.w / 2;
 const slotCy = (slot: number) => slotTop(slot) + LAYOUT.slotH / 2;
 
 export class Juice {
@@ -104,7 +106,7 @@ export class Juice {
     }
   }
 
-  /** A charged pad paid its bonus: a pink burst of Prism sparks at the pad. */
+  /** A charged smelter (or Hot Smelt) paid a bonus: a pink burst of Prism sparks over its slot. */
   chargeBurst(slot: number): void {
     const prism = this.settings.diamondTier + 1;
     this.shaped[prism].explode(this.settings.juice.charge.burst, BELT_CX, slotCy(slot));
@@ -131,16 +133,17 @@ export class Juice {
     // Prism Charge
     const c = j.charge;
     const pink = TIER_COLORS[s.settings.diamondTier + 1];
-    for (const pad of s.pads) {
-      if (pad.slot === null) continue;
-      const cy = slotCy(pad.slot);
-      if (pad.charge > 0) {
-        const frac = pad.charge / s.settings.prismCharge.chargeTicks;
+    for (const m of s.smelters) {
+      if (m.slot === null) continue;
+      const cy = slotCy(m.slot);
+      if (m.charge > 0) {
+        const frac = m.charge / s.settings.prismCharge.chargeTicks;
         g.lineStyle(2, pink, 0.4 + 0.5 * frac)
-          .beginPath().arc(BELT_CX, cy, c.ringRadius, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2).strokePath();
+          .beginPath().arc(SMELTER_CX, cy, c.ringRadius, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2).strokePath();
       }
-      for (let k = 0; k < pad.boosts; k++) {
-        const a = (reduceMotion ? 0 : (now / c.orbitMs) * Math.PI * 2) + (k / pad.boosts) * Math.PI * 2;
+      // The motes orbit the belt slot: boosts pay on items passing it.
+      for (let k = 0; k < m.boosts; k++) {
+        const a = (reduceMotion ? 0 : (now / c.orbitMs) * Math.PI * 2) + (k / m.boosts) * Math.PI * 2;
         g.fillStyle(pink, 0.9).fillCircle(BELT_CX + Math.cos(a) * c.orbitX, cy + Math.sin(a) * c.orbitY, c.moteRadius);
       }
     }

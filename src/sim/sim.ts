@@ -15,8 +15,8 @@ export const MERGE_SIZE = 3;
  * Tight Press) became Crystal Charms, so 8 remain.
  */
 export const CARD_IDS = [
-  'minerRate', 'padHold', 'beltLevel', 'freeMiner', 'vault',
-  'ironValue', 'offlineCap', 'freePad',
+  'minerRate', 'smeltSpeed', 'beltLevel', 'freeMiner', 'vault',
+  'ironValue', 'offlineCap', 'freeSmelter',
 ] as const;
 export type CardId = (typeof CARD_IDS)[number];
 
@@ -24,7 +24,7 @@ export type CardId = (typeof CARD_IDS)[number];
  * Crystal Charms (M15): each changes a rule. All are owned from the start; slots open at card milestones
  * (settings.charms.slotMilestones) and charms can be swapped only while a card overlay is open.
  */
-export const CHARM_IDS = ['padPops', 'copperAsIron', 'twinDrop', 'luckyPop', 'tightPress', 'sideChute'] as const;
+export const CHARM_IDS = ['hotSmelt', 'copperAsIron', 'twinDrop', 'luckyPop', 'tightPress', 'sideChute'] as const;
 export type CharmId = (typeof CHARM_IDS)[number];
 
 export interface Miner {
@@ -33,20 +33,46 @@ export interface Miner {
   progress: number;
 }
 
-export interface Pad {
-  /** Belt slot, or null while it sits in the tray. */
+/**
+ * Smelter (M17, replaces the pad): a furnace beside the belt with an arm over its slot. Its recipe is
+ * smelter.batch items of `tier` → 1 item of the next tier. The arm grabs matching items off the belt (they never
+ * stop), the furnace smelts a full batch, and the arm sets the result back on the belt at its slot.
+ */
+export interface Smelter {
+  /** Belt slot its arm reaches, or null while it sits in the tray. */
   slot: number | null;
-  /** Ticks left to hold. Reset to padHoldTicks when an item enters or a merge lands. */
-  timer: number;
-  /** Tier filter (M13): null holds any tier, otherwise only items of this tier. */
-  filter: Tier | null;
-  /** Prism Charge (M14b): ticks charged so far while holding a diamond or better, toward prismCharge.chargeTicks. */
+  /** Recipe input tier (iron up to the tier below the cap). */
+  tier: Tier;
+  /** Items the arm has loaded, waiting for the furnace (0..smelter.bin). */
+  bin: number;
+  /** True while a batch smelts; `progress` runs 0..1 over smeltSeconds of game time. */
+  busy: boolean;
+  progress: number;
+  /**
+   * Finished items waiting for the arm to set them on the belt (oldest first, at most smelter.ready). The furnace
+   * keeps working while they wait, so a busy belt slows a smelter only once this is full.
+   */
+  ready: Tier[];
+  /** Prism Charge (M14b): ticks charged so far while smelting diamonds or better, toward prismCharge.chargeTicks. */
   charge: number;
-  /** Prism Charge boosts left: each item moving onto the pad uses one and pays a bonus. */
+  /** Prism Charge boosts left: each item that passes its slot (not grabbed) uses one and pays a bonus. */
   boosts: number;
 }
 
-/** A charged pad paid a bonus this tick, for drawing only. */
+/** An arm moved an item this tick: into its smelter ('in') or back onto the belt ('out'). For drawing only. */
+export interface ArmEvent {
+  slot: number;
+  tier: Tier;
+  kind: 'in' | 'out';
+}
+
+/** A smelter finished a batch this tick (`tier` is what it made). For drawing and sound only. */
+export interface SmeltEvent {
+  slot: number;
+  tier: Tier;
+}
+
+/** A charged smelter paid a bonus this tick, for drawing only. */
 export interface ChargeEvent {
   slot: number;
   tier: Tier;
@@ -93,11 +119,12 @@ export interface DiamondMoment {
   first: boolean;
 }
 
-/** Upgrade levels that change a rate (miner count, pads and tier cap live in their own fields). */
+/** Upgrade levels that change a rate (miner count, smelters and tier cap live in their own fields). */
 export interface Levels {
   minerSpeed: number;
   beltSpeed: number;
-  padHold: number;
+  /** Smelter speed (M17): each level multiplies smelt time by smelter.timePerLevel. */
+  smeltSpeed: number;
   /** Deep Drill: +deepDrillRate miner rate per level, no max. */
   deepDrill: number;
 }
@@ -129,8 +156,8 @@ export interface OrderEvent {
 
 /** Seal upgrade levels (M16). Kept through Smelt Down, like the Seals. */
 export interface SealLevels {
-  padMax: number;
-  padHold: number;
+  smelterMax: number;
+  smeltSpeed: number;
   orderSlot: number;
   minerRate: number;
 }
@@ -151,8 +178,8 @@ export interface SimState {
   /** True for slots whose item moved in during the last tick (for drawing only). */
   moved: boolean[];
   miners: Miner[];
-  /** Every pad owned: placed ones have a slot, tray ones have slot null. */
-  pads: Pad[];
+  /** Every smelter owned (M17): placed ones have a slot, tray ones have slot null. */
+  smelters: Smelter[];
   /** Every Compactor owned: placed ones have a slot, tray ones have slot null. */
   compactors: Compactor[];
   /** Highest tier that merges can make (1 = copper). */
@@ -161,8 +188,11 @@ export interface SimState {
   popEvents: PopEvent[];
   /** Diamond Moments since the game last drained them. Not saved. */
   diamondMoments: DiamondMoment[];
-  /** Prism Charge and Pad Pops bonuses since the game last drained them (capped at maxPopEvents). Not saved. */
+  /** Prism Charge and Hot Smelt bonuses since the game last drained them (capped at maxPopEvents). Not saved. */
   chargeEvents: ChargeEvent[];
+  /** Arm moves and finished smelts since the game last drained them (capped at maxPopEvents). Not saved. */
+  armEvents: ArmEvent[];
+  smeltEvents: SmeltEvent[];
   /** Tiers sold to the Vault since the game last drained them (capped at maxPopEvents). Not saved. */
   saleEvents: Tier[];
   /** A diamond has been sold on the belt since the game was opened. Not saved: each session starts false. */
@@ -180,14 +210,14 @@ export interface SimState {
   depth: number;
   /** Smelt Downs done (each raises the belt cap and sets the next threshold). */
   smelts: number;
-  /** Tier mastery (M12): merges of each tier's items, lifetime (kept through Smelt Down). Cosmetic only. */
+  /** Tier mastery (M12): merges (pops and smelts) of each tier's items, lifetime (kept through Smelt Down). */
   tierMerges: number[];
   /** Card ids picked this run, in order. */
   cardsPicked: string[];
   /** Cards picked in earlier runs: Factory Level = this + cardsPicked.length, kept through Smelt Down. */
   factoryLevelKept: number;
-  /** Pad slots placed at the last Smelt Down, for "Restore last layout". Null before the first one. */
-  blueprint: number[] | null;
+  /** Smelters placed at the last Smelt Down (slot and recipe), for "Restore last layout". Null before the first one. */
+  blueprint: BlueprintEntry[] | null;
   /** Rocks (M13): sorted belt slots that block machines (items pass over them). Derived from rockSeed. */
   rocks: number[];
   /** This run's rock seed (saved). The next run's seed follows from it. */
@@ -219,7 +249,7 @@ export interface SimState {
   /** Seals (M16): earned per filled order, kept through Smelt Down. */
   seals: number;
   sealLevels: SealLevels;
-  /** Foreman (M16 Seal upgrade): auto-buys pad hold; `autoReroll` is its switch for stale orders (off by default). */
+  /** Foreman (M16 Seal upgrade): auto-buys smelter speed; `autoReroll` is its switch for stale orders (off by default). */
   foreman: boolean;
   autoReroll: boolean;
   /** Items per second arriving at the Vault, per tier (smoothed over orders.rateSeconds): sizes new orders. */
@@ -270,16 +300,18 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
   const n = settings.slotCount;
   const s: SimState = {
     settings,
-    levels: { minerSpeed: 0, beltSpeed: 0, padHold: 0, deepDrill: 0 },
+    levels: { minerSpeed: 0, beltSpeed: 0, smeltSpeed: 0, deepDrill: 0 },
     slots: new Array(n).fill(null),
     moved: new Array(n).fill(false),
     miners: [],
-    pads: [],
+    smelters: [],
     compactors: [],
     tierCap: settings.tierCapStart,
     popEvents: [],
     diamondMoments: [],
     chargeEvents: [],
+    armEvents: [],
+    smeltEvents: [],
     saleEvents: [],
     sessionDiamond: false,
     coins: 0,
@@ -310,7 +342,7 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     orderRngState: (seed ^ 0x3c6ef372) >>> 0,
     orderCursor: 0,
     seals: 0,
-    sealLevels: { padMax: 0, padHold: 0, orderSlot: 0, minerRate: 0 },
+    sealLevels: { smelterMax: 0, smeltSpeed: 0, orderSlot: 0, minerRate: 0 },
     foreman: false,
     autoReroll: false,
     arrivalRates: new Array(settings.tierValues.length).fill(0),
@@ -339,14 +371,26 @@ export function createState(settings: Settings, seed = Math.floor(Math.random() 
     offlineDiamondHistory: [],
   };
   for (let i = 0; i < settings.minerCountStart; i++) addMiner(s);
-  for (let i = 0; i < settings.padsStart; i++) s.pads.push(newPad());
+  for (let i = 0; i < settings.smelter.start; i++) s.smelters.push(newSmelter(s));
   s.rocks = generateRocks(settings, s.rockSeed, veinRockCount(settings, 'normal'));
   scheduleNugget(s);
   return s;
 }
 
-export function newPad(): Pad {
-  return { slot: null, timer: 0, filter: null, charge: 0, boosts: 0 };
+/** A blueprint entry (M17): a smelter's slot and recipe. */
+export interface BlueprintEntry {
+  slot: number;
+  tier: Tier;
+}
+
+/** A new smelter in the tray, set to the ore miners drop at this Depth (or the highest recipe the cap allows). */
+export function newSmelter(s: SimState, tier: Tier = defaultSmelterTier(s)): Smelter {
+  return { slot: null, tier, bin: 0, busy: false, progress: 0, ready: [], charge: 0, boosts: 0 };
+}
+
+/** The recipe a new smelter gets: the Depth ore, kept below the cap. */
+export function defaultSmelterTier(s: SimState): Tier {
+  return Math.max(0, Math.min(minerTier(s), s.tierCap - 1));
 }
 
 /** The first run's rock seed: a hash of the game seed, so rocks never shift the card offers. */
@@ -487,11 +531,21 @@ export function hasCharm(s: SimState, id: CharmId): boolean {
   return false;
 }
 
-/** Shop pad hold (capped at padHoldMax) plus the pad hold cards on top. */
-export function padHoldTicks(s: SimState): number {
+/**
+ * Seconds a smelter takes per batch (M17): smelter.smeltSeconds × timePerLevel^level (shop, capped at speedLevels),
+ * less cards.smeltSpeed.bonus per card and seals.smeltSpeed.bonus per Seal level (each multiplies).
+ */
+export function smeltSeconds(s: SimState): number {
   const st = s.settings;
-  const shop = Math.min(st.padHoldTicks + st.padHoldStep * s.levels.padHold, st.padHoldMax);
-  return shop + st.cards.padHold.bonus * cardLevel(s, 'padHold') + st.seals.padHold.bonus * s.sealLevels.padHold;
+  const lv = Math.min(s.levels.smeltSpeed, st.smelter.speedLevels);
+  const card = Math.pow(1 - st.cards.smeltSpeed.bonus, cardLevel(s, 'smeltSpeed'));
+  const seal = Math.pow(1 - st.seals.smeltSpeed.bonus, s.sealLevels.smeltSpeed);
+  return st.smelter.smeltSeconds * Math.pow(st.smelter.timePerLevel, lv) * card * seal;
+}
+
+/** Items per second one busy smelter turns into the next tier: batch / smeltSeconds. */
+export function smelterInputRate(s: SimState): number {
+  return s.settings.smelter.batch / smeltSeconds(s);
 }
 
 export function addMiner(s: SimState): void {
@@ -582,32 +636,27 @@ function checkDiamondMoment(s: SimState, before: number): void {
   s.diamondMoments.push({ diamondsSold: s.diamondsSold, threshold, first });
 }
 
-/** The pad placed on a slot, if any. */
-export function padAt(s: SimState, slot: number): Pad | undefined {
-  for (const p of s.pads) if (p.slot === slot) return p;
+/** The smelter whose arm reaches a slot, if any. */
+export function smelterAt(s: SimState, slot: number): Smelter | undefined {
+  for (const m of s.smelters) if (m.slot === slot) return m;
   return undefined;
 }
 
-/**
- * A pad holds while its timer runs, its item is below the cap, and the slot behind is empty or the same tier.
- * M10: past a same-tier run behind it, the next item must be empty or a lower tier (lower tiers can still merge
- * up into a third). A higher tier there means the run can never reach three, so the pad lets go: holding it
- * jammed the belt behind a wall of capped items.
- */
-export function padHolds(s: SimState, pad: Pad, slot: number): boolean {
-  const slots = s.slots;
-  const t = slots[slot];
-  if (pad.timer <= 0 || t === null || t >= s.tierCap) return false;
-  // M13 tier filter: a filtered pad never holds another tier.
-  if (pad.filter !== null && t !== pad.filter) return false;
-  const k = popKey(s, t);
-  for (let j = slot - 1; j >= 0; j--) {
-    const b = slots[j];
-    if (b === null) return true;
-    if (popKey(s, b) === k) continue;
-    return j < slot - 1 && popKey(s, b) < k;
-  }
-  return true;
+/** Tier a smelter of `tier` makes: the next one up. */
+export function smelterOutput(tier: Tier): Tier {
+  return tier + 1;
+}
+
+/** Recipes a smelter can be set to: iron up to the tier below the unlocked cap. */
+export function smelterTiers(s: SimState): Tier[] {
+  const out: Tier[] = [];
+  for (let t = 0; t < s.tierCap; t++) out.push(t);
+  return out;
+}
+
+/** True when the smelter's arm takes this item: its recipe tier, a free place in its bin, output unlocked. */
+export function smelterWants(s: SimState, m: Smelter, tier: Tier | null): boolean {
+  return tier === m.tier && m.bin < s.settings.smelter.bin && smelterOutput(m.tier) <= s.tierCap;
 }
 
 /**
@@ -642,7 +691,7 @@ export function compactorTiers(s: SimState): Tier[] {
   return out;
 }
 
-/** An item just landed in `slot`: a Compactor of its tier absorbs it, a pad restarts its timer. */
+/** An item just landed in `slot`: a Compactor of its tier absorbs it. */
 function itemEntered(s: SimState, slot: number): void {
   const comp = compactorAt(s, slot);
   // A Compactor whose output tier isn't unlocked yet stays idle.
@@ -650,40 +699,92 @@ function itemEntered(s: SimState, slot: number): void {
     s.slots[slot] = null;
     s.moved[slot] = false;
     comp.count++;
-    return;
   }
-  const pad = padAt(s, slot);
-  if (pad) pad.timer = padHoldTicks(s);
 }
 
 /**
- * Prism Charge (M14b): an item that moves onto a charged pad uses one boost and pays prismCharge.bonus × its
- * value on the spot.
+ * Grab (M17): each placed smelter's arm takes the item in its slot when it is the recipe tier and the bin has room.
+ * An item that moved onto a charged smelter's slot and stays on the belt uses one boost and pays
+ * prismCharge.bonus × its value on the spot (Prism Charge, M14b).
  */
-function boostPass(s: SimState, slot: number): void {
-  const t = s.slots[slot];
-  if (t === null) return;
-  const pad = padAt(s, slot);
-  if (!pad || pad.boosts <= 0) return;
-  pad.boosts--;
-  const coins = s.settings.prismCharge.bonus * itemValue(s, t);
-  earn(s, coins);
-  if (s.chargeEvents.length < s.settings.maxPopEvents) s.chargeEvents.push({ slot, tier: t, coins });
+function grab(s: SimState): void {
+  const max = s.settings.maxPopEvents;
+  for (const m of s.smelters) {
+    if (m.slot === null) continue;
+    const t = s.slots[m.slot];
+    if (t === null) continue;
+    if (smelterWants(s, m, t)) {
+      s.slots[m.slot] = null;
+      s.moved[m.slot] = false;
+      m.bin++;
+      if (s.armEvents.length < max) s.armEvents.push({ slot: m.slot, tier: t, kind: 'in' });
+      continue;
+    }
+    if (m.boosts > 0 && s.moved[m.slot]) {
+      m.boosts--;
+      const coins = s.settings.prismCharge.bonus * itemValue(s, t);
+      earn(s, coins);
+      if (s.chargeEvents.length < max) s.chargeEvents.push({ slot: m.slot, tier: t, coins });
+    }
+  }
 }
 
 /**
- * Prism Charge (M14b): a pad with no boosts left that holds a diamond or better (its hold still running)
- * charges 1 per tick; after prismCharge.chargeTicks it gets prismCharge.boosts boosts.
+ * Each placed smelter with a finished item sets the oldest on the belt at its slot, if the slot is empty (a slot
+ * its arm just emptied counts: the arm swaps an ore for a finished item).
  */
-function chargePads(s: SimState): void {
-  const pc = s.settings.prismCharge;
-  for (const p of s.pads) {
-    if (p.slot === null || p.boosts > 0) continue;
-    const t = s.slots[p.slot];
-    if (t === null || t < s.settings.diamondTier || !padHolds(s, p, p.slot)) continue;
-    if (++p.charge >= pc.chargeTicks) {
-      p.charge = 0;
-      p.boosts = pc.boosts;
+function emitSmelters(s: SimState): void {
+  for (const m of s.smelters) {
+    if (m.slot === null || m.ready.length === 0 || s.slots[m.slot] !== null) continue;
+    const t = m.ready.shift()!;
+    s.slots[m.slot] = t;
+    if (s.armEvents.length < s.settings.maxPopEvents) s.armEvents.push({ slot: m.slot, tier: t, kind: 'out' });
+    itemEntered(s, m.slot);
+  }
+}
+
+/**
+ * Smelt (M17): a busy furnace advances by one tick of game time; at the end its result joins the ready queue (Lucky
+ * Pop may skip a tier, Hot Smelt pays the result's value at once, a Prism or better charges it). An idle furnace
+ * starts the next batch once the bin is full, unless the ready queue is full. Prism Charge: a smelter with no boosts charges 1 per
+ * tick while it smelts diamonds or better; after prismCharge.chargeTicks it gets prismCharge.boosts boosts.
+ */
+function smelt(s: SimState, dtSeconds: number): void {
+  const st = s.settings;
+  const step = dtSeconds / smeltSeconds(s);
+  const skip = hasCharm(s, 'luckyPop') ? st.charms.luckyPop.chance : 0;
+  const hot = hasCharm(s, 'hotSmelt') ? st.charms.hotSmelt.bonus : 0;
+  for (const m of s.smelters) {
+    if (m.slot === null) continue;
+    if (m.busy) {
+      if (m.tier >= st.diamondTier && m.boosts <= 0 && ++m.charge >= st.prismCharge.chargeTicks) {
+        m.charge = 0;
+        m.boosts = st.prismCharge.boosts;
+      }
+      m.progress += step;
+      if (m.progress < 1) continue;
+      let out = smelterOutput(m.tier);
+      if (skip > 0 && out + 1 <= s.tierCap) {
+        const [r, next] = rng(s.popRngState);
+        s.popRngState = next;
+        if (r < skip) out++;
+      }
+      m.busy = false;
+      m.progress = 0;
+      m.ready.push(out);
+      s.tierMerges[m.tier]++;
+      if (out > st.diamondTier) { m.boosts = st.prismCharge.boosts; m.charge = 0; }
+      if (hot > 0) {
+        const coins = hot * itemValue(s, out);
+        earn(s, coins);
+        if (s.chargeEvents.length < st.maxPopEvents) s.chargeEvents.push({ slot: m.slot, tier: out, coins });
+      }
+      if (s.smeltEvents.length < st.maxPopEvents) s.smeltEvents.push({ slot: m.slot, tier: out });
+    }
+    if (!m.busy && m.ready.length < st.smelter.ready && m.bin >= st.smelter.batch && smelterOutput(m.tier) <= s.tierCap) {
+      m.bin -= st.smelter.batch;
+      m.busy = true;
+      m.progress = 0;
     }
   }
 }
@@ -707,7 +808,6 @@ function emitCompactors(s: SimState): void {
 export function pop(s: SimState): number {
   const slots = s.slots;
   const skip = hasCharm(s, 'luckyPop') ? s.settings.charms.luckyPop.chance : 0;
-  const padPops = hasCharm(s, 'padPops') ? s.settings.charms.padPops.bonus : 0;
   let total = 0;
   let merged = true;
   while (merged) {
@@ -734,14 +834,6 @@ export function pop(s: SimState): number {
         s.moved[i - 1] = false;
         s.moved[i - 2] = false;
         itemEntered(s, i);
-        const pad = padAt(s, i);
-        if (pad && out > s.settings.diamondTier) { pad.boosts = s.settings.prismCharge.boosts; pad.charge = 0; }
-        // Pad Pops charm (M15): a pop on a pad pays bonus × the new item's value on the spot.
-        if (pad && padPops > 0 && slots[i] !== null) {
-          const coins = padPops * itemValue(s, out);
-          earn(s, coins);
-          if (s.chargeEvents.length < s.settings.maxPopEvents) s.chargeEvents.push({ slot: i, tier: out, coins });
-        }
         s.tierMerges[t]++;
         if (s.popEvents.length < s.settings.maxPopEvents) s.popEvents.push({ slot: i, tier: out });
         total++;
@@ -755,30 +847,32 @@ export function pop(s: SimState): number {
   return total;
 }
 
-/** One fixed simulation step: Move, Drop, Pop, Timers. */
+/** One fixed simulation step: Move, Grab, Drop, Pop, Smelt. */
 export function tick(s: SimState): void {
   const slots = s.slots;
   const last = slots.length - 1;
   s.moved.fill(false);
 
-  // 1. Move: bottom slot sells, then each item moves down into an empty slot unless a pad holds it.
+  // 1. Move: bottom slot sells, then each item moves down into an empty slot. Nothing ever stops an item.
   if (slots[last] !== null) {
     sell(s, slots[last]!);
     slots[last] = null;
   }
   for (let i = last - 1; i >= 0; i--) {
     if (slots[i] === null || slots[i + 1] !== null) continue;
-    const pad = padAt(s, i);
-    if (pad && padHolds(s, pad, i)) continue;
     slots[i + 1] = slots[i];
     slots[i] = null;
     s.moved[i + 1] = true;
     itemEntered(s, i + 1);
-    boostPass(s, i + 1);
   }
 
-  // 2. Drop: Compactors emit first, then miners. Progress grows by minerRate / beltSpeed per tick, capped at 1.
+  // 2. Grab (M17): smelter arms take recipe items off the belt.
+  grab(s);
+
+  // 3. Drop: Compactors emit first, then smelters, then miners. Miner progress grows by minerRate / beltSpeed per
+  // tick, capped at 1.
   emitCompactors(s);
+  emitSmelters(s);
   const speed = beltSpeed(s);
   const inc = minerRate(s) / speed;
   const twin = hasCharm(s, 'twinDrop');
@@ -807,12 +901,11 @@ export function tick(s: SimState): void {
   }
   s.minerTickBucket += s.miners.length;
 
-  // 3. Pop.
+  // 4. Pop.
   pop(s);
 
-  // 4. Timers. Prism Charge first: a pad holding a diamond or better (still waiting) charges.
-  chargePads(s);
-  for (const p of s.pads) if (p.slot !== null && p.timer > 0) p.timer--;
+  // 5. Smelt: furnaces run on game time (one tick is 1 / belt speed seconds).
+  smelt(s, 1 / speed);
 
   s.ticks++;
   s.time += 1 / speed;
@@ -848,7 +941,7 @@ export function tick(s: SimState): void {
 
 /**
  * Orders open once this run (or any earlier one) has earned orders.unlockCoins lifetime coins, and the run has
- * gone orders.rateSeconds, so new orders are sized from measured arrivals (not raw ore the pads will merge away).
+ * gone orders.rateSeconds, so new orders are sized from measured arrivals (not raw ore the smelters will turn into the next tier).
  */
 export function ordersOpen(s: SimState): boolean {
   const o = s.settings.orders;
@@ -860,9 +953,9 @@ export function orderSlots(s: SimState): number {
   return s.settings.orders.slots + s.settings.seals.orderSlot.bonus * s.sealLevels.orderSlot;
 }
 
-/** Most pads you can own: padsMax plus the Seal upgrade. */
-export function padsMax(s: SimState): number {
-  return s.settings.padsMax + s.settings.seals.padMax.bonus * s.sealLevels.padMax;
+/** Most smelters you can own: smelter.max plus the Seal upgrade. */
+export function smeltersMax(s: SimState): number {
+  return s.settings.smelter.max + s.settings.seals.smelterMax.bonus * s.sealLevels.smelterMax;
 }
 
 /** Coins a filled order pays: orders.payout × the value of every item it wants (at today's values). */
@@ -924,19 +1017,27 @@ function enoughArrivals(s: SimState): number {
 }
 
 /**
- * Tiers a new order may ask for: those from the Depth ore tier up to the cap arriving at least enoughArrivals;
- * if none does, the one that arrives most (the ore tier before anything arrives).
+ * Tiers a new order may ask for: those from the Depth ore tier up to the cap arriving at least enoughArrivals,
+ * plus the tier that brings the most value (arrival rate × item value), however slowly it arrives: a smelter
+ * chain turns most ore into a few top-tier items, and orders should ask for what the factory makes. If nothing
+ * arrives yet, the ore tier.
  */
 export function orderTiers(s: SimState): Tier[] {
   const out: Tier[] = [];
   const lo = minerTier(s);
   const hi = Math.min(s.tierCap, s.arrivalRates.length - 1);
   let best = lo;
+  let bestFlow = 0;
   for (let t = lo; t <= hi; t++) {
     if (s.arrivalRates[t] >= enoughArrivals(s)) out.push(t);
-    if (s.arrivalRates[t] > s.arrivalRates[best]) best = t;
+    const flow = s.arrivalRates[t] * itemValue(s, t);
+    if (flow > bestFlow) {
+      best = t;
+      bestFlow = flow;
+    }
   }
-  return out.length > 0 ? out : [best];
+  if (!out.includes(best)) out.push(best);
+  return out.sort((a, b) => a - b);
 }
 
 /**
@@ -1008,13 +1109,13 @@ export function rerollOrder(s: SimState, i: number): boolean {
   return true;
 }
 
-/** Each tick: open order cards, the Foreman's auto-reroll of stale orders, and its pad hold buying. */
+/** Each tick: open order cards, the Foreman's auto-reroll of stale orders, and its smelter speed buying. */
 function updateOrders(s: SimState): void {
   ensureOrders(s);
   if (!s.foreman) return;
   if (s.autoReroll) for (let i = 0; i < s.orders.length; i++) if (orderStale(s, i)) rerollOrder(s, i);
-  // Auto-buys the cheapest pad hold level (one level) whenever it can afford it.
-  if (!isMaxed(s, 'padHold') && costAt(s, 'padHold', level(s, 'padHold')) <= s.coins) buy(s, 'padHold', 1);
+  // Auto-buys the next smelter speed level whenever it can afford it.
+  if (!isMaxed(s, 'smeltSpeed') && costAt(s, 'smeltSpeed', level(s, 'smeltSpeed')) <= s.coins) buy(s, 'smeltSpeed', 1);
 }
 
 /** Next nugget: intervalSeconds ± intervalJitter (seeded) from now. */
@@ -1128,39 +1229,62 @@ export function diamondsPerSecond(s: SimState): number {
 }
 
 /**
- * Machine slots: 0 to slotCount-2, one machine (pad or Compactor) per slot, never on a rock (M13).
+ * Machine slots: 0 to slotCount-2, one machine (smelter or Compactor) per slot, never on a rock (M13).
  * `self` may stay on its own slot.
  */
-function slotFree(s: SimState, slot: number, self: Pad | Compactor): boolean {
+function slotFree(s: SimState, slot: number, self: Smelter | Compactor): boolean {
   if (!Number.isInteger(slot) || slot < 0 || slot > s.settings.slotCount - 2) return false;
   if (isRock(s, slot)) return false;
-  const pad = padAt(s, slot);
+  const sm = smelterAt(s, slot);
   const comp = compactorAt(s, slot);
-  return (!pad || pad === self) && (!comp || comp === self);
+  return (!sm || sm === self) && (!comp || comp === self);
 }
 
-export function canPlacePad(s: SimState, index: number, slot: number): boolean {
-  const pad = s.pads[index];
-  return !!pad && slotFree(s, slot, pad);
+export function canPlaceSmelter(s: SimState, index: number, slot: number): boolean {
+  const m = s.smelters[index];
+  return !!m && slotFree(s, slot, m);
 }
 
-/** Places (or moves) pad `index` onto `slot`. An item already there counts as entering it. */
-export function placePad(s: SimState, index: number, slot: number): boolean {
-  if (!canPlacePad(s, index, slot)) return false;
-  const pad = s.pads[index];
-  pad.slot = slot;
-  pad.timer = s.slots[slot] !== null ? padHoldTicks(s) : 0;
+/** Places (or moves) smelter `index` beside `slot`. Its bin, furnace and result go with it. */
+export function placeSmelter(s: SimState, index: number, slot: number): boolean {
+  if (!canPlaceSmelter(s, index, slot)) return false;
+  s.smelters[index].slot = slot;
   return true;
 }
 
-/** Sends pad `index` back to the tray (a full refund: the pad stays owned). Releases its item. */
-export function removePad(s: SimState, index: number): void {
-  const pad = s.pads[index];
-  if (!pad) return;
-  pad.slot = null;
-  pad.timer = 0;
-  pad.charge = 0;
-  pad.boosts = 0;
+/** Sends smelter `index` back to the tray (a full refund: it stays owned, with what it holds). */
+export function removeSmelter(s: SimState, index: number): void {
+  const m = s.smelters[index];
+  if (!m) return;
+  m.slot = null;
+  m.charge = 0;
+  m.boosts = 0;
+}
+
+/**
+ * Sets smelter `index`'s recipe to `tier`. Items in its bin and furnace were the old tier, so they are dropped
+ * (finished items waiting stay). Refused for a tier whose output isn't unlocked.
+ */
+export function setSmelterTier(s: SimState, index: number, tier: Tier): boolean {
+  const m = s.smelters[index];
+  if (!m || !smelterTiers(s).includes(tier)) return false;
+  if (m.tier !== tier) {
+    m.bin = 0;
+    m.busy = false;
+    m.progress = 0;
+    m.charge = 0;
+  }
+  m.tier = tier;
+  return true;
+}
+
+/** Click to cycle the recipe: iron, copper, ... up to the tier below the cap, then iron again. */
+export function cycleSmelterTier(s: SimState, index: number): boolean {
+  const m = s.smelters[index];
+  const tiers = smelterTiers(s);
+  if (!m || tiers.length === 0) return false;
+  const k = tiers.indexOf(m.tier);
+  return setSmelterTier(s, index, tiers[(k + 1) % tiers.length]);
 }
 
 export function canPlaceCompactor(s: SimState, index: number, slot: number): boolean {
@@ -1205,31 +1329,7 @@ export function cycleCompactorTier(s: SimState, index: number): boolean {
   return setCompactorTier(s, index, tiers[(k + 1) % tiers.length]);
 }
 
-/** Tiers a pad filter can be set to: null (any), then each tier a pad can hold (below the cap). */
-export function padFilters(s: SimState): (Tier | null)[] {
-  const out: (Tier | null)[] = [null];
-  for (let t = 0; t < s.tierCap; t++) out.push(t);
-  return out;
-}
-
-/** Sets pad `index`'s tier filter. Refused for a tier it could never hold. */
-export function setPadFilter(s: SimState, index: number, filter: Tier | null): boolean {
-  const pad = s.pads[index];
-  if (!pad || !padFilters(s).includes(filter)) return false;
-  pad.filter = filter;
-  return true;
-}
-
-/** Click to cycle: any, iron, copper, ... up to the tier below the cap, then any again. */
-export function cyclePadFilter(s: SimState, index: number): boolean {
-  const pad = s.pads[index];
-  if (!pad) return false;
-  const all = padFilters(s);
-  const k = all.indexOf(pad.filter);
-  return setPadFilter(s, index, all[(k + 1) % all.length]);
-}
-
-/** Test panel: puts a tier-`tier` item in `slot`, replacing what was there. It counts as entering a pad. */
+/** Test panel: puts a tier-`tier` item in `slot`, replacing what was there. A Compactor of its tier absorbs it. */
 export function spawnItem(s: SimState, tier: Tier, slot: number): boolean {
   if (!Number.isInteger(slot) || slot < 0 || slot >= s.slots.length) return false;
   if (!Number.isInteger(tier) || tier < 0 || tier >= s.settings.tierValues.length) return false;

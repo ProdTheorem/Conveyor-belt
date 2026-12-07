@@ -1,19 +1,19 @@
 // Cards (CLAUDE.md §3): milestone overlays, seeded pick-1-of-3 offers. Pure simulation: never import Phaser here.
 import type { CardId, SimState } from './sim';
-import { CARD_IDS, addMiner, newPad, beltCap, beltSpeed, cardLevel, milestoneAt, rng, padsMax } from './sim';
+import { CARD_IDS, addMiner, newSmelter, beltCap, beltSpeed, cardLevel, milestoneAt, rng, smeltersMax } from './sim';
 import { offlineCapHours, factoryLevel } from './offline';
 
 export { factoryLevel };
 
 export const CARD_TEXT: Record<CardId, { name: string; text: (s: SimState) => string }> = {
   minerRate: { name: 'Overclock', text: (s) => `Miners +${pct(s.settings.cards.minerRate.bonus)} rate` },
-  padHold: { name: 'Long Grip', text: (s) => `Pad hold +${s.settings.cards.padHold.bonus} ticks` },
+  smeltSpeed: { name: 'Hot Furnace', text: (s) => `Smelters ${pct(s.settings.cards.smeltSpeed.bonus)} faster` },
   beltLevel: { name: 'Greased Belt', text: (s) => `Belt speed +${s.settings.cards.beltLevel.bonus} level` },
   freeMiner: { name: 'New Hire', text: () => 'A free miner' },
   vault: { name: 'Fat Vault', text: (s) => `Vault ×${s.settings.cards.vault.bonus}` },
   ironValue: { name: 'Rich Ore', text: (s) => `Base ore value ×${s.settings.cards.ironValue.bonus} (what miners drop)` },
   offlineCap: { name: 'Night Shift', text: (s) => `Offline cap +${s.settings.cards.offlineCap.bonus} h` },
-  freePad: { name: 'Spare Pad', text: () => '+1 free pad' },
+  freeSmelter: { name: 'Spare Smelter', text: () => '+1 free smelter' },
 };
 
 function pct(x: number): string {
@@ -27,7 +27,7 @@ export function cardMaxed(s: SimState, id: CardId): boolean {
   switch (id) {
     case 'beltLevel': return beltSpeed(s) >= beltCap(s);
     case 'freeMiner': return s.miners.length >= st.minerCountMax;
-    case 'freePad': return s.pads.length >= padsMax(s);
+    case 'freeSmelter': return s.smelters.length >= smeltersMax(s);
     case 'offlineCap': return offlineCapHours(s) >= st.offline.capHoursMax;
     default: return false;
   }
@@ -68,8 +68,8 @@ export function applyCard(s: SimState, id: CardId): void {
   const c = s.settings.cards;
   if (id === 'freeMiner') {
     for (let k = 0; k < c.freeMiner.bonus && s.miners.length < s.settings.minerCountMax; k++) addMiner(s);
-  } else if (id === 'freePad') {
-    for (let k = 0; k < c.freePad.bonus && s.pads.length < padsMax(s); k++) s.pads.push(newPad());
+  } else if (id === 'freeSmelter') {
+    for (let k = 0; k < c.freeSmelter.bonus && s.smelters.length < smeltersMax(s); k++) s.smelters.push(newSmelter(s));
   }
 }
 
