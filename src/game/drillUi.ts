@@ -28,6 +28,11 @@ export function layerColor(name: string): number {
   return (COLOR as Record<string, number>)[name] ?? COLOR.rails;
 }
 
+/** A layer's colour as CSS, for text. */
+export function layerCss(name: string): string {
+  return (CSS as Record<string, string>)[name] ?? CSS.dim;
+}
+
 const BELT_CX = LAYOUT.beltX + LAYOUT.beltW / 2;
 const FLAME = TIER_COLORS[1];
 const FLAME_CORE = TIER_COLORS[2];
@@ -83,7 +88,9 @@ export class DrillUi {
     // Parts panel (UI camera): Bit and Thrusters, one row per part. Click a built part to equip it; click an
     // unlocked one to select it, then Build.
     const p = LAYOUT.drillPanel;
-    scene.add.text(p.x, p.y, 'DRILL PARTS', { ...font, fontSize: '13px', color: CSS.dim });
+    // A card behind the panel, like the guide box above it.
+    scene.add.rectangle(p.x - 8, p.y - 8, p.w + 16, 226, COLOR.rings, 0.9).setOrigin(0).setStrokeStyle(1, COLOR.rails);
+    scene.add.text(p.x, p.y, 'THE DRILL', { ...font, fontSize: '13px', fontStyle: '500', color: CSS.accent });
     let y = p.y + 22;
     const addRow = (id: RowId, slot: PartSlot) => {
       const bg = scene.add.rectangle(p.x, y, p.w, ROW_H - 2, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
