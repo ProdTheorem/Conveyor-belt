@@ -10,20 +10,20 @@ import { defaultSettings, type Settings } from './settings';
 export function snapshot(s: SimState): string {
   const {
     moved: _moved, popEvents: _popEvents, diamondMoments: _moments, chargeEvents: _charges, saleEvents: _sales,
-    armEvents: _arms, smeltEvents: _smelts, ...rest
+    armEvents: _arms, smeltEvents: _smelts, drillEvents: _drill, ...rest
   } = s;
   return JSON.stringify(rest, null, 2) + '\n';
 }
 
 export function loadSnapshot(json: string): SimState {
   const data = JSON.parse(json) as Omit<
-    SimState, 'moved' | 'popEvents' | 'diamondMoments' | 'chargeEvents' | 'saleEvents' | 'armEvents' | 'smeltEvents'
+    SimState, 'moved' | 'popEvents' | 'diamondMoments' | 'chargeEvents' | 'saleEvents' | 'armEvents' | 'smeltEvents' | 'drillEvents'
   >;
   // Fields added since the snapshot was taken get their fresh-game values.
   const settings = fillDefaults(defaultSettings(), data.settings) as Settings;
   const base = createState(settings, 0);
   return { ...base, ...data, settings, moved: new Array(data.slots.length).fill(false), popEvents: [], diamondMoments: [], chargeEvents: [], saleEvents: [],
-    armEvents: [], smeltEvents: [],
+    armEvents: [], smeltEvents: [], drillEvents: [],
   };
 }
 

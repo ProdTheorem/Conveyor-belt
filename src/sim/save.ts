@@ -4,8 +4,9 @@ import type { BlueprintEntry, CharmId, OfflineReward, Order, SealLevels, SimStat
 import { CARD_IDS, createState, checkMilestones, firstRockSeed, scheduleNugget } from './sim';
 import { GUIDE_STEPS } from './guide';
 import { goOffline } from './offline';
+import { DrillState, copyDrill, createDrill } from './drill';
 
-export const SAVE_VERSION = 12;
+export const SAVE_VERSION = 13;
 
 /** Player preferences stored with the save. */
 export interface Prefs {
@@ -71,6 +72,8 @@ export interface SaveData {
   smelts: number;
   /** Merges per tier, lifetime (M12 tier mastery). */
   tierMerges: number[];
+  /** D1: the Great Drill: depth, layer, built and equipped parts, the part being built, hopper counts, burn timer. */
+  drill: DrillState;
   /** 60 s averages for offline pay, plus the shorter readout windows and clock, so a load plays on exactly. */
   stats: {
     itemsSold: number;
@@ -87,6 +90,9 @@ export interface SaveData {
     diamondBucket: number;
     offlineCoinHistory: number[];
     offlineDiamondHistory: number[];
+    /** D1: metres dug per game second (offline digging uses the last 60 s) and the current second's metres. */
+    metresHistory: number[];
+    metresBucket: number;
   };
   volume: number;
   muted: boolean;
@@ -146,6 +152,7 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
     cores: s.cores,
     smelts: s.smelts,
     tierMerges: [...s.tierMerges],
+    drill: copyDrill(s.drill),
     stats: {
       itemsSold: s.itemsSold,
       ticks: s.ticks,
@@ -161,6 +168,8 @@ export function toSave(s: SimState, prefs: Prefs, now: number): SaveData {
       diamondBucket: s.diamondBucket,
       offlineCoinHistory: [...s.offlineCoinHistory],
       offlineDiamondHistory: [...s.offlineDiamondHistory],
+      metresHistory: [...s.drillStats.metresHistory],
+      metresBucket: s.drillStats.metresBucket,
     },
     volume: prefs.volume,
     muted: prefs.muted,
@@ -256,6 +265,14 @@ const MIGRATIONS: Record<number, (d: any) => any> = {
       sealLevels: { smelterMax: padMax ?? 0, smeltSpeed: sealHold ?? 0, ...seals },
     };
   },
+  // v13 (D1 The Drill): the Drill starts at 0 m with the Spiral Bit, nothing dug yet; a pile waiting for Collect
+  // dug nothing.
+  12: (d) => ({
+    ...d,
+    drill: createDrill(),
+    stats: { ...d.stats, metresHistory: [], metresBucket: 0 },
+    pendingOffline: d.pendingOffline ? { ...d.pendingOffline, metres: 0 } : null,
+  }),
 };
 
 /** Migrates an old save step by step to SAVE_VERSION. Throws on a newer or unknown version. */
@@ -337,6 +354,9 @@ export function fromSave(settings: Settings, d: SaveData): { state: SimState; pr
   s.diamondBucket = st.diamondBucket;
   s.offlineCoinHistory = [...st.offlineCoinHistory];
   s.offlineDiamondHistory = [...st.offlineDiamondHistory];
+  s.drill = copyDrill(d.drill);
+  s.drillStats.metresHistory = [...st.metresHistory];
+  s.drillStats.metresBucket = st.metresBucket;
   if (d.nuggetNextAt === null) scheduleNugget(s); // a migrated v9 save: the first nugget, from its clock
   else s.nuggetNextAt = d.nuggetNextAt;
   checkMilestones(s); // no-op for a v2 save; queues the cards a migrated v1 save had earned (and opens charm slots)

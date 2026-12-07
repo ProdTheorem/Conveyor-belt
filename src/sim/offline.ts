@@ -1,6 +1,7 @@
 // Offline earnings. Pure simulation: never import Phaser here.
 import type { OfflineReward, SimState } from './sim';
 import { beltSpeed, cardLevel, checkMilestones, tick } from './sim';
+import { addOfflineMetres, metresToFloor, offlineMetres } from './drill';
 
 const HOUR = 3600;
 
@@ -38,6 +39,7 @@ export function offlineReward(s: SimState, awaySeconds: number): OfflineReward |
   return {
     coins: o.rate * offlineCoinRate(s) * paidSeconds,
     diamonds: Math.floor(o.rate * offlineDiamondRate(s) * paidSeconds),
+    metres: offlineMetres(s, paidSeconds),
     awaySeconds,
     paidSeconds,
   };
@@ -52,6 +54,8 @@ export function goOffline(s: SimState, awaySeconds: number): OfflineReward | nul
     ? {
         coins: p.coins + r.coins,
         diamonds: p.diamonds + r.diamonds,
+        // Still stops at the layer's floor: the pile holds at most what is left to dig.
+        metres: Math.min(p.metres + r.metres, metresToFloor(s)),
         awaySeconds: p.awaySeconds + r.awaySeconds,
         paidSeconds: p.paidSeconds + r.paidSeconds,
       }
@@ -89,6 +93,7 @@ export function collectOffline(s: SimState): OfflineReward | null {
   s.coins += r.coins;
   s.lifetimeCoins += r.coins;
   s.diamondsSoldRun += r.diamonds;
+  addOfflineMetres(s, r.metres);
   s.pendingOffline = null;
   checkMilestones(s); // cards earned while away queue behind the welcome-back screen
   return r;
