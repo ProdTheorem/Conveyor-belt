@@ -90,7 +90,7 @@ export class Juice {
     let budget = f.maxPerFrame;
     for (const e of events) {
       const n = Math.min(budget, f.coins[Math.min(e.tier, f.coins.length - 1)]);
-      if (n > 0) this.coins.explode(n, laneCx(laneOffset(s, e.lane)), e.lane === 0 ? LAYOUT.drill.y + 4 : slotTop(s.settings.slotCount) + 4);
+      if (n > 0) this.coins.explode(n, laneCx(laneOffset(s, e.lane)), LAYOUT.drill.y + 2);
       budget -= n;
     }
   }

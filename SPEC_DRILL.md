@@ -15,7 +15,7 @@ You run a small mining factory inside a giant geode, and everything it makes fee
 3. Parts are paid with gems delivered to the Drill, never with coins. Coins only buy factory things.
 4. Unlocked parts stay unlocked. Swapping parts is free and instant.
 5. A gem the Drill eats does not sell. Coins/s must stay at least 40% of a no-Drill baseline (checked by hand in D1, see Testing).
-6. The Drill lives in a fixed bay at the foot of the belt and never grows past it. The factory keeps the rest of the screen.
+6. The Drill spans every lane (U2, replaces "a fixed bay"): one hatch per lane, an open hatch feeds the Drill, a closed one sells. The world camera zooms out to fit the lanes; the UI never zooms.
 7. Nothing ever requires waiting (unchanged). Offline digging is a bonus and stops at the next layer floor, so the player is there when a layer breaks.
 8. Placeholder shapes only. The Drill is drawn from simple rectangles and triangles that visibly change per part.
 
@@ -113,6 +113,16 @@ Burn rates (Oscar, Dec 7): the 0.5/s and 1.0/s above made the Drill eat nearly e
   - [x] `tsc` and `npm run build` clean; browser check: no console errors, drag from the tray into a gap and click-to-cycle work.
   - [ ] Oscar plays it and says whether lanes feel like growing the factory.
 - **Open choices (defaults used, Oscar to confirm):** 1. Only the main lane feeds the Drill; side lanes are mainly for coins until the Twin Intake. 2. The Miners row adds a miner to every lane at the old price (so lanes are what multiply output). 3. Transfer arms only move toward the main lane. 4. Lanes, arms and Assemblers reset at a Breakthrough (the blueprint brings the machines back, not the lanes). 5. Crafted parts only build the Twin Intake for now; Pistons, Lenses and Cores have no Drill part yet (they sell). 6. All prices above are guesses; nothing was paced by a bot.
+
+## U2: Fit the factory (Dec 8, from the playtest review `playtest-review/2026-12-08_lanes-drill.md`)
+- **Side panel:** one left panel (320 px) with tabs Drill, Machines and Upgrades; the shop moved in, so the lanes keep the rest of the screen. Drill: the readout (m/s, gems/s, what it eats, starved, maxed), the parts, and the Breakthrough and blueprint buttons. Machines: the machine rows and the tray of machines to place. Upgrades: Miners and Belt rows. The Drill tab glows while a Breakthrough waits.
+- **Drill across every lane:** the bay and the body grow to reach under every lane, with a hatch per lane (`hatchIntake` in `src/sim/sim.ts`). The main lane's hatch is open; the Twin Intake opens the two beside it; a closed hatch (gold coin slots) sells.
+- **Zoom:** the world camera fills the area right of the panel and fits the lanes and the Drill, easing as lanes are added (`look.zoomLerp`), never past 1 and never below `look.zoomMin` (0.65). Lanes are 190 px apart with 84 px machines. The top bar, panel, guide, banner, cards and welcome-back pile stay at UI size. Machines in the tray or mid-drag are drawn by the UI camera.
+- **Saves:** no new fields; old saves load unchanged.
+- **Checks**
+  - [x] (T) Every lane ends at a hatch: closed by default, the Twin Intake opens the two beside the main lane, the rest stay closed. The core suite is now 22 tests.
+  - [x] `tsc` and `npm run build` clean; browser check with 1, 3 and 6 lanes: no console errors, drag from the tray into a gap and back works at zoom 0.76.
+  - [ ] Oscar plays it.
 
 ## Later milestones (outline only; detailed spec written after D1 is played)
 - **D2: Breakthrough (original outline).** At the geode floor the player chooses when to break into the next geode. Factory, coins and cards reset; a one-click blueprint rebuilds the old layout at normal prices. The Drill keeps every part and gains a bigger Frame and one new slot. Each geode has its own layer hardness mix and one new ore or recipe twist. First Breakthrough around day 5. Smelt Down code is removed here.

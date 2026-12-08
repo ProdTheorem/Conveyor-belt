@@ -1,7 +1,7 @@
 // D3 Lanes checks (SPEC_DRILL.md): lanes and their quarries, transfer arms, the Assembler and the Twin Intake.
 import { describe, it, expect } from 'vitest';
 import { drillSettings } from './helpers';
-import { GEMS, SimState, Tier, createState, gapLanes, minerTotal, place, tick } from '../src/sim/sim';
+import { GEMS, SimState, Tier, createState, gapLanes, hatchIntake, laneOffset, minerTotal, place, tick } from '../src/sim/sim';
 import { buy } from '../src/sim/shop';
 import { equipPart, startBuild } from '../src/sim/drill';
 
@@ -96,5 +96,13 @@ describe('D3 lanes', () => {
     tick(s);
     expect(s.itemsSold).toBe(sold);
     expect(s.drill.depth).toBeGreaterThan(depth);
+  });
+
+  it('U2: every lane ends at a Drill hatch; the Twin Intake opens the two beside the main lane, the rest stay closed', () => {
+    const s = lanes(4);
+    expect(s.lanes.map((_, k) => hatchIntake(s, k))).toEqual([0, null, null, null]);
+    s.drill.built.push('twin');
+    equipPart(s, 'twin');
+    expect(s.lanes.map((_, k) => (hatchIntake(s, k) === null ? 'closed' : laneOffset(s, k)))).toEqual([0, -1, 1, 'closed']);
   });
 });

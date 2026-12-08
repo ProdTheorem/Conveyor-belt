@@ -673,11 +673,18 @@ export function pop(s: SimState): number {
   return n;
 }
 
-/** The foot of lane `k`: the main lane feeds the Drill; with the Twin Intake so do the two beside it; else it sells. */
+/**
+ * The Drill's hatch under lane `k` (U2): the Drill spans every lane, with one hatch per lane. The main lane's hatch is
+ * always open; the Twin Intake opens the two beside it. Returns the intake an open hatch feeds, or null when closed.
+ */
+export function hatchIntake(s: SimState, k: number): 0 | 1 | null {
+  if (k === 0) return 0;
+  return Math.abs(laneOffset(s, k)) === 1 && sideIntakeOn(s) ? 1 : null;
+}
+
+/** The foot of lane `k`: an open hatch feeds the Drill; a closed hatch, or a gem the Drill won't take, sells. */
 function laneFoot(s: SimState, k: number, tier: Tier): void {
-  let intake: 0 | 1 | null = null;
-  if (k === 0) intake = 0;
-  else if (Math.abs(laneOffset(s, k)) === 1 && sideIntakeOn(s)) intake = 1;
+  const intake = hatchIntake(s, k);
   if (intake !== null && drillTake(s, tier, intake) !== null) return;
   sell(s, k, tier);
 }
