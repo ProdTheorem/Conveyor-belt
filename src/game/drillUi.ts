@@ -5,10 +5,11 @@ import Phaser from 'phaser';
 import type { SimState, Tier } from '../sim/sim';
 import { TIER_NAMES, laneOffset } from '../sim/sim';
 import {
-  PART_SLOTS, PartId, PartSlot, burnRate, cancelBuild, geodeLayers, slotOpen, unequip, currentGeode, frameLevel, totalDepth, currentLayer, layerProgress, drillMaxed, drillOn, drillStarved, equipPart, geodeFloor,
-  metresPerSecond, edibleFrom, partBuilt, partEquipped, partSpec, partUnlocked, partsFor, startBuild,
+  PART_SLOTS, PartId, PartSlot, burnRate, geodeLayers, slotOpen, currentGeode, frameLevel, totalDepth, currentLayer, layerProgress, drillMaxed, drillOn, drillStarved, geodeFloor,
+  metresPerSecond, edibleFrom, partBuilt, partEquipped, partSpec, partUnlocked, partsFor,
 } from '../sim/drill';
 import { canBreakthrough } from '../sim/breakthrough';
+import { run } from '../sim/commands';
 import { LAYOUT, laneLeft } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
 
@@ -143,14 +144,14 @@ export class DrillUi {
     if (isNone(id)) {
       const slot = noneSlot(id);
       if (!slotOpen(s, slot) || s.drill[slot] === null) return;
-      unequip(s, slot);
+      run(s, { type: 'unequip', slot });
       console.log(`drill: ${slot} off`);
       this.hooks.save();
       return;
     }
     if (partBuilt(s, id)) {
       if (partEquipped(s, id)) return;
-      equipPart(s, id);
+      run(s, { type: 'equip', id });
       console.log(`drill: equipped ${partSpec(s, id).name}`);
       this.hooks.save();
       return;
@@ -162,13 +163,9 @@ export class DrillUi {
     const s = this.sim();
     const id = this.selected;
     if (!id || partBuilt(s, id) || !partUnlocked(s, id)) return;
-    if (s.drill.building === id) {
-      cancelBuild(s);
-      console.log(`drill: cancelled ${partSpec(s, id).name} (kept ${s.drill.hopper[id]})`);
-    } else {
-      startBuild(s, id);
-      console.log(`drill: building ${partSpec(s, id).name}`);
-    }
+    const r = run(s, { type: 'toggleBuild', id });
+    if (r === 'cancelled') console.log(`drill: cancelled ${partSpec(s, id).name} (kept ${s.drill.hopper[id]})`);
+    else if (r === 'started') console.log(`drill: building ${partSpec(s, id).name}`);
     this.hooks.save();
   }
 

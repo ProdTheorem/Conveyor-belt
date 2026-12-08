@@ -191,3 +191,14 @@ export function describe(s: SimState, id: UpgradeId): string {
     }
   }
 }
+
+/** FPS test worst case: every lane with a full set of miners, every tier unlocked and at top mastery. */
+export function fpsTestSetup(s: SimState): void {
+  s.coins = Number.MAX_SAFE_INTEGER;
+  while (buy(s, 'lanes', 1) > 0);
+  while (buyMiner(s));
+  s.coins = 0;
+  s.tierCap = s.settings.tierValues.length - 1;
+  const top = s.settings.look.masteryThresholds;
+  s.tierMerges.fill(top[top.length - 1]);
+}

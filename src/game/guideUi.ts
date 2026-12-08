@@ -2,7 +2,8 @@
 import Phaser from 'phaser';
 import type { SimState } from '../sim/sim';
 import { TABS, type ShopTab } from '../sim/shop';
-import { GUIDE_STEPS, GUIDE_TEXT, GuideStep, guideStep, skipGuide, updateGuide } from '../sim/guide';
+import { run } from '../sim/commands';
+import { GUIDE_STEPS, GUIDE_TEXT, GuideStep, guideStep, updateGuide } from '../sim/guide';
 import { COLOR, CSS, FONT_TEXT } from './palette';
 
 /** Left of the miners, clear of the test panel (x 0–280). */
@@ -40,7 +41,7 @@ export class GuideUi {
       .on('pointerout', () => this.skip.setColor(CSS.dim))
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
-        skipGuide(this.sim());
+        run(this.sim(), { type: 'skipGuide' });
         console.log('guide: skipped');
         this.onChange();
       });
