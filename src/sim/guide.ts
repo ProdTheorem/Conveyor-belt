@@ -10,9 +10,9 @@ export type GuideStep = (typeof GUIDE_STEPS)[number];
 export const GUIDE_TEXT: Record<GuideStep, string> = {
   smelt: 'Your free smelter\'s arm grabs irons off the belt. Three irons smelt into one copper, and the arm puts it back. Watch!',
   smelter: 'Buy a smelter in the Machines tab and drag it beside the belt. Click a smelter to change what it smelts.',
-  miner: 'Buy a second miner in the Miners tab. More ore, more pops.',
-  belt: 'Buy Belt speed in the Belt tab. A faster belt carries more gems down to your Drill; what it can\'t eat sells for coins.',
-  tabs: 'Last one: open each shop tab (Miners, Belt, Machines) to see what you can buy.',
+  miner: 'Buy a second miner in Upgrades, Miners tab. More ore, more pops.',
+  belt: 'Buy Belt speed in Upgrades, Belt tab. A faster belt carries more gems down to your Drill; what it can\'t eat sells for coins.',
+  tabs: 'Last one: open Machines, then Miners and Belt under Upgrades, to see what you can buy.',
 };
 
 /** The step showing now, or null once the guide is done or skipped. */

@@ -129,6 +129,7 @@
     "glowAlpha": 0.22,
     "tierSizePx": [14, 15, 16, 18, 20, 16, 16, 16, 16],
     "zoomLerp": 0.05,
+    "zoomMin": 0.65,
     "masteryThresholds": [1000, 10000, 100000],
     "masteryOutlinePx": [1, 1.5, 2],
     "rings": { "base": 6, "outerRadius": 760, "step": 60, "facets": 28, "jitter": 0.035, "maxHued": 6, "hueAlpha": 0.18 }

@@ -10,7 +10,7 @@ import {
   BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, fpsTestSetup, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
 import { formatNumber, withCommas } from '../sim/format';
-import { LAYOUT, laneCx, laneLeft, machineCx, slotCy, slotTop } from './layout';
+import { LAYOUT, LaneRange, WORLD_VIEW, bayRect, laneCx, laneLeft, laneRange, machineCx, slotCy, slotTop, worldBounds } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
 import { DIAMOND_FACETS, geodeRings, shapeAt } from './geode';
 import { Juice } from './juice';
@@ -22,7 +22,7 @@ import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress } from '../sim
 import { run } from '../sim/commands';
 import { blueprintMissing, canBreakthrough, nextGeode } from '../sim/breakthrough';
 import { DrillUi, layerColor, layerCss } from './drillUi';
-import { currentGeode, currentLayer, layerProgress, layerStart, sideIntakeOn } from '../sim/drill';
+import { currentGeode, currentLayer, layerProgress, layerStart } from '../sim/drill';
 
 const SMELTER_COLOR = COLOR.accent;
 /** Furnace glow while a batch smelts. */
@@ -39,8 +39,8 @@ const BTN = COLOR.belt;
 const BTN_ON = COLOR.accent;
 /** Fill alpha of a selected button (accent). */
 const BTN_ON_ALPHA = 0.45;
-/** Return heap: the floor right of the Drill's bay (D1), left of the shop. */
-const HEAP = { x: 846, y: 600, w: 108, floorY: 716 };
+/** Return heap (screen px, U2): the bottom right corner of the world view, over the factory while it waits. */
+const HEAP = { x: LAYOUT.width - 124, y: 600, w: 108, floorY: 712 };
 const NUGGET = TIER_COLORS[2];
 /** Golden-ratio hash in 0..1 for a stable, irregular heap. */
 const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
@@ -55,6 +55,18 @@ const DEPTH = { x: 300, w: 220 };
 /** Shop row height and step. */
 const ROW_H = 64;
 const ROW_STEP = 76;
+
+/** U2: the side panel's tabs. Machines holds the Machines shop rows and the tray; Upgrades the Miners and Belt rows. */
+type NavTab = 'Drill' | 'Machines' | 'Upgrades';
+const NAV_TABS: NavTab[] = ['Drill', 'Machines', 'Upgrades'];
+const UPGRADE_TABS: ShopTab[] = ['Miners', 'Belt'];
+/** Left edge and width of the panel's contents. */
+const PX = LAYOUT.panel.pad;
+const PW = LAYOUT.panel.w - 2 * LAYOUT.panel.pad;
+/** y of the first shop row: under the buy buttons (Machines), or under the Miners/Belt tabs too (Upgrades). */
+const rowsY = (tab: ShopTab) => (tab === 'Machines' ? 124 : 166);
+/** The panel tab that holds a shop tab. */
+const navOf = (tab: ShopTab): NavTab => (tab === 'Machines' ? 'Machines' : 'Upgrades');
 
 interface ShopRow {
   id: UpgradeId;
@@ -93,8 +105,14 @@ export class MainScene extends Phaser.Scene {
   /** Geode rings, drawn once. */
   private bgGfx!: Phaser.GameObjects.Graphics;
   private ringsDrawn = false;
-  /** The UI camera. The main camera shows the world (it no longer zooms: Depth is gone). */
+  /** The UI camera. The main camera shows the world in WORLD_VIEW, zoomed to fit the lanes (U2). */
   private uiCam!: Phaser.Cameras.Scene2D.Camera;
+  /** U2: the lane range the camera and the Drill show now, easing toward the lanes owned. */
+  private range: LaneRange = { lo: 0, hi: 0 };
+  /** U2: the world camera's centre and zoom, set each frame (for screen ↔ world points). */
+  private view = { cx: 0, cy: 0, zoom: 1 };
+  /** Contents of machines in the tray or mid-drag (UI camera). */
+  private trayGfx!: Phaser.GameObjects.Graphics;
   /** Objects drawn by the world camera; everything else is UI. */
   private worldObjs = new Set<Phaser.GameObjects.GameObject>();
   private trayText!: Phaser.GameObjects.Text;
@@ -113,7 +131,12 @@ export class MainScene extends Phaser.Scene {
   private lastPopMs = -Infinity;
   private coinsText!: Phaser.GameObjects.Text;
   private rateText!: Phaser.GameObjects.Text;
-  private shopTab: ShopTab = 'Miners';
+  private navTab: NavTab = 'Drill';
+  /** The Upgrades tab's open shop tab (Miners or Belt). */
+  private upgradesTab: ShopTab = 'Miners';
+  private navButtons: { tab: NavTab; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
+  /** Objects shown only while their panel tab is open (shop rows have their own rule). */
+  private tabObjs: { tab: NavTab; obj: Phaser.GameObjects.Components.Visible }[] = [];
   private buyMode: BuyMode = 1;
   private shopRows: ShopRow[] = [];
   private tabButtons: { tab: ShopTab; bg: Phaser.GameObjects.Rectangle; text: Phaser.GameObjects.Text }[] = [];
@@ -184,6 +207,10 @@ export class MainScene extends Phaser.Scene {
     this.glowGfx = this.world(this.add.graphics().setDepth(3).setBlendMode(Phaser.BlendModes.ADD));
     this.itemGfx = this.world(this.add.graphics().setDepth(3));
     this.smelterGfx = this.world(this.add.graphics().setDepth(6));
+    // The side panel's backdrop, under everything else in the UI.
+    this.add.rectangle(0, LAYOUT.topBarH, LAYOUT.panel.w, LAYOUT.height - LAYOUT.topBarH, COLOR.background, 0.96).setOrigin(0).setDepth(-1);
+    this.add.rectangle(LAYOUT.panel.w - 1, LAYOUT.topBarH, 1, LAYOUT.height - LAYOUT.topBarH, COLOR.rails).setOrigin(0).setDepth(-1);
+    this.trayGfx = this.add.graphics().setDepth(6);
     this.input.mouse!.disableContextMenu();
     this.input.dragDistanceThreshold = 3;
 
@@ -204,10 +231,12 @@ export class MainScene extends Phaser.Scene {
     }).setDepth(4));
     this.juice = new Juice(this, (o) => this.world(o), this.sim.settings);
 
-    // Machine tray (D3: left column, under the Drill panel)
+    // Machine tray (U2: at the foot of the Machines tab).
     const t = LAYOUT.tray;
-    this.world(this.add.text(t.x, t.y, 'MACHINES', { ...FONT, fontSize: '13px', color: CSS.dim }));
-    this.trayText = this.world(this.add.text(t.x + t.w, t.y + 1, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(1, 0));
+    this.onTab('Machines', this.add.rectangle(t.x - 8, t.y - 8, t.w + 16, LAYOUT.height - t.y, COLOR.rings, 0.85).setOrigin(0)
+      .setStrokeStyle(1, COLOR.rails));
+    this.onTab('Machines', this.add.text(t.x, t.y, 'TO PLACE', { ...FONT, fontSize: '13px', color: CSS.dim }));
+    this.trayText = this.onTab('Machines', this.add.text(t.x + t.w, t.y + 1, '', { ...FONT, fontSize: '11px', color: CSS.dim }).setOrigin(1, 0));
 
     // Top bar: one slim row (40 px). Name, depth with the layer bar, coins and coins/s, card progress, toggles.
     const bar = this.add.graphics();
@@ -228,6 +257,8 @@ export class MainScene extends Phaser.Scene {
 
     // The Great Drill (D1) at the foot of the main lane.
     this.drillUi = new DrillUi(this, (o) => this.world(o), () => this.sim, {
+      range: () => this.range,
+      panelVisible: () => this.navTab === 'Drill',
       save: () => void this.save(),
       sparks: (x, y, tier, n) => {
         this.sparks.particleTint = TIER_COLORS[tier];
@@ -244,7 +275,7 @@ export class MainScene extends Phaser.Scene {
       text: this.add.text(PROG.x, 5, '', { ...NUM, fontSize: '11px', color: CSS.dim }),
     };
 
-    this.createShop();
+    this.createPanel();
     this.createHeap();
     this.createCards();
     this.createSmelt();
@@ -284,15 +315,24 @@ export class MainScene extends Phaser.Scene {
       if (new URLSearchParams(location.search).has('fpstest')) this.runFpsTest();
     }
 
-    // Two cameras (M12): the world camera and the UI camera (the world no longer zooms out: Depth is gone).
+    // Two cameras (M12): the world camera, zoomed to fit the lanes in WORLD_VIEW (U2), and the UI camera at 1:1.
     const cam = this.cameras.main;
+    cam.setViewport(WORLD_VIEW.x, WORLD_VIEW.y, WORLD_VIEW.w, WORLD_VIEW.h);
     cam.setBackgroundColor(COLOR.background);
+    this.range = laneRange(this.sim);
+    this.updateCamera(0);
     this.uiCam = this.cameras.add(0, 0, LAYOUT.width, LAYOUT.height);
     for (const o of this.children.list) {
       if (this.worldObjs.has(o)) this.uiCam.ignore(o);
       else cam.ignore(o);
     }
     (window as unknown as { __scene: MainScene }).__scene = this;
+  }
+
+  /** Shows an object only while its panel tab is open. */
+  private onTab<T extends Phaser.GameObjects.Components.Visible>(tab: NavTab, o: T): T {
+    this.tabObjs.push({ tab, obj: o });
+    return o;
   }
 
   /** Marks an object as part of the world (zoomed camera). Call before the cameras are split in create(). */
@@ -302,95 +342,127 @@ export class MainScene extends Phaser.Scene {
     return o;
   }
 
-  private createShop(): void {
-    const x0 = LAYOUT.shop.x + 16;
-    const w = LAYOUT.shop.w - 32;
-    this.add.rectangle(LAYOUT.shop.x, LAYOUT.topBarH, LAYOUT.shop.w, LAYOUT.height - LAYOUT.topBarH, COLOR.background, 0.92).setOrigin(0);
-    this.add.text(x0, 54, 'SHOP', { ...FONT, fontSize: '16px', color: CSS.dim });
+  /**
+   * The side panel (U2): nav tabs (Drill, Machines, Upgrades) so the lanes always keep the rest of the screen. The
+   * Drill tab is DrillUi's; Machines lists the machine rows and the tray; Upgrades the Miners and Belt rows.
+   */
+  private createPanel(): void {
+    const P = LAYOUT.panel;
+    const navW = tabWidth(PW, NAV_TABS.length);
+    NAV_TABS.forEach((tab, i) => {
+      const bx = PX + i * (navW + 4);
+      const bg = this.add.rectangle(bx, P.navY, navW, P.navH, BTN).setOrigin(0)
+        .setInteractive({ useHandCursor: true })
+        .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.openNav(tab); });
+      const text = this.add.text(bx + navW / 2, P.navY + P.navH / 2, tab, { ...FONT, fontSize: '14px', fontStyle: '500' }).setOrigin(0.5);
+      this.navButtons.push({ tab, bg, text });
+    });
+    const y0 = P.contentY;
+    this.onTab('Machines', this.add.text(PX, y0 + 4, 'MACHINES', { ...FONT, fontSize: '13px', fontStyle: '500', color: CSS.accent }));
+    this.onTab('Upgrades', this.add.text(PX, y0 + 4, 'UPGRADES', { ...FONT, fontSize: '13px', fontStyle: '500', color: CSS.accent }));
 
-    // Buy amount: x1 / x10 / Max
+    // Buy amount: x1 / x10 / Max (Machines and Upgrades)
     const modes: { mode: BuyMode; label: string }[] = [
       { mode: 1, label: 'x1' },
       { mode: 'bulk', label: `x${this.sim.settings.shop.bulkAmount}` },
       { mode: 'max', label: 'Max' },
     ];
     modes.forEach(({ mode, label }, i) => {
-      const bx = x0 + w - (modes.length - i) * 52 + 4;
-      const bg = this.add.rectangle(bx, 50, 48, 26, BTN).setOrigin(0)
+      const bx = PX + PW - (modes.length - i) * 52 + 4;
+      const bg = this.add.rectangle(bx, y0, 48, 24, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => { if (p.leftButtonDown()) this.buyMode = mode; });
-      const text = this.add.text(bx + 24, 63, label, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+      const text = this.add.text(bx + 24, y0 + 12, label, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
       this.modeButtons.push({ mode, bg, text });
     });
 
-    // Tabs
-    const tw = tabWidth(w, TABS.length);
-    TABS.forEach((tab, i) => {
-      const bx = x0 + i * (tw + 4);
-      const bg = this.add.rectangle(bx, 86, tw, 30, BTN).setOrigin(0)
+    // Upgrades: Miners and Belt tabs
+    const tw = tabWidth(PW, UPGRADE_TABS.length);
+    UPGRADE_TABS.forEach((tab, i) => {
+      const bx = PX + i * (tw + 4);
+      const bg = this.onTab('Upgrades', this.add.rectangle(bx, y0 + 34, tw, 28, BTN).setOrigin(0)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (!p.leftButtonDown()) return;
-          this.shopTab = tab;
+          this.upgradesTab = tab;
           this.guide.tabOpened(tab);
-        });
-      const text = this.add.text(bx + tw / 2, 101, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5);
+        }));
+      const text = this.onTab('Upgrades', this.add.text(bx + tw / 2, y0 + 48, tab, { ...FONT, fontSize: '13px' }).setOrigin(0.5));
       this.tabButtons.push({ tab, bg, text });
     });
 
-    // Rows: each tab lays out its own rows from the top.
+    // Rows: each shop tab lays out its own rows from the top.
     const perTab = new Map<ShopTab, number>();
     for (const u of UPGRADES) {
       const k = perTab.get(u.tab) ?? 0;
       perTab.set(u.tab, k + 1);
-      const h = ROW_H;
-      const box = this.add.container(x0, 132 + k * ROW_STEP);
+      const box = this.add.container(PX, rowsY(u.tab) + k * ROW_STEP);
       const glow = this.add.graphics();
-      const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
+      const bg = this.add.rectangle(0, 0, PW, ROW_H, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (p.leftButtonDown() && run(this.sim, { type: 'buy', id: u.id, mode: this.buyMode }) > 0) void this.save();
         });
       const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
-      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim });
-      const price = this.add.text(w - 12, 9, '', { ...NUM, fontSize: '14px', color: TIER_CSS[2], align: 'right' }).setOrigin(1, 0);
+      const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: PW - 24 } });
+      const price = this.add.text(PW - 12, 9, '', { ...NUM, fontSize: '14px', color: TIER_CSS[2], align: 'right' }).setOrigin(1, 0);
       box.add([glow, bg, title, detail, price]);
       this.shopRows.push({ id: u.id, tab: u.tab, box, glow, title, detail, price });
     }
 
-    // Below the longest tab (Machines, 4 rows).
-    this.blockedText = this.add.text(x0, 440, '', { ...FONT, fontSize: '13px' });
-    this.helpText = this.add.text(x0, 464,
-      'Drag machines into the gap right of a lane. Right-click one to put it back; click it to change its setting. ' +
-      'Only the main lane (middle) feeds the Drill: other lanes sell at their foot. Transfer arms swing items toward the main lane.', {
-        ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: w },
-      });
+    // Under the Upgrades rows (3 per tab).
+    const below = rowsY('Miners') + 3 * ROW_STEP;
+    this.blockedText = this.onTab('Upgrades', this.add.text(PX, below, '', { ...FONT, fontSize: '13px' }));
+    this.helpText = this.onTab('Upgrades', this.add.text(PX, below + 26,
+      'Drag machines (Machines tab) into the gap right of a lane. Right-click one to put it back; click it to change its ' +
+      'setting. Every lane ends at a hatch on the Drill: open hatches feed it, closed ones sell. Transfer arms swing ' +
+      'items toward the main lane.', {
+        ...FONT, fontSize: '12px', color: CSS.dim, wordWrap: { width: PW },
+      }));
+  }
+
+  /** Opens a panel tab; the guide counts the shop tab it shows. */
+  private openNav(tab: NavTab): void {
+    this.navTab = tab;
+    const shop = this.openShopTab();
+    if (shop) this.guide.tabOpened(shop);
+  }
+
+  /** The shop tab showing now, or null on the Drill tab. */
+  private openShopTab(): ShopTab | null {
+    if (this.navTab === 'Machines') return 'Machines';
+    return this.navTab === 'Upgrades' ? this.upgradesTab : null;
   }
 
   /** Screen rectangle the guide outlines for a step. */
   private guideTarget(step: GuideStep): Rect | null {
     const s = this.sim;
-    const x0 = LAYOUT.shop.x + 16;
-    const w = LAYOUT.shop.w - 32;
-    const tw = tabWidth(w, TABS.length);
-    const tab = (t: ShopTab): Rect => ({ x: x0 + TABS.indexOf(t) * (tw + 4), y: 86, w: tw, h: 30 });
+    const P = LAYOUT.panel;
+    const navW = tabWidth(PW, NAV_TABS.length);
+    const tw = tabWidth(PW, UPGRADE_TABS.length);
+    const nav = (t: NavTab): Rect => ({ x: PX + NAV_TABS.indexOf(t) * (navW + 4), y: P.navY, w: navW, h: P.navH });
+    const tab = (t: ShopTab): Rect => {
+      if (this.navTab !== navOf(t)) return nav(navOf(t));
+      return t === 'Machines' ? nav(t) : { x: PX + UPGRADE_TABS.indexOf(t) * (tw + 4), y: P.contentY + 34, w: tw, h: 28 };
+    };
     const row = (id: UpgradeId): Rect => {
       const u = UPGRADES.find((x) => x.id === id)!;
       const k = UPGRADES.filter((x) => x.tab === u.tab).indexOf(u);
-      return { x: x0, y: 132 + k * ROW_STEP, w, h: ROW_H };
+      return { x: PX, y: rowsY(u.tab) + k * ROW_STEP, w: PW, h: ROW_H };
     };
-    const inShop = (t: ShopTab, id: UpgradeId) => (this.shopTab === t ? row(id) : tab(t));
+    const inShop = (t: ShopTab, id: UpgradeId) => (this.openShopTab() === t ? row(id) : tab(t));
     switch (step) {
       case 'smelt': {
         const m = s.smelters.find((x) => x.slot !== null);
         if (!m) return null;
         const off = laneOffset(s, m.lane);
         const right = machineCx(off) + LAYOUT.machine.w / 2;
-        return { x: laneLeft(off) - 8, y: slotTop(m.slot!) - 4, w: right + 8 - laneLeft(off), h: LAYOUT.slotH + 8 };
+        return this.screenRect({ x: laneLeft(off) - 8, y: slotTop(m.slot!) - 4, w: right + 8 - laneLeft(off), h: LAYOUT.slotH + 8 });
       }
       case 'smelter': {
         const k = s.smelters.findIndex((x) => x.slot === null);
         if (k < 0) return inShop('Machines', 'smelters');
+        if (this.navTab !== 'Machines') return nav('Machines');
         const o = this.machineObjs.smelter[k];
         if (!o) return null;
         return { x: o.box.x - LAYOUT.machine.w / 2, y: o.box.y - LAYOUT.machine.h / 2, w: LAYOUT.machine.w, h: LAYOUT.machine.h };
@@ -406,16 +478,25 @@ export class MainScene extends Phaser.Scene {
 
   private updateShop(): void {
     const s = this.sim;
-    const w = LAYOUT.shop.w - 32;
     const h = ROW_H;
+    const open = this.openShopTab();
     const pulse = 0.25 + 0.15 * Math.sin(this.time.now / 250);
-    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.shopTab ? BTN_ON : BTN, b.tab === this.shopTab ? BTN_ON_ALPHA : 1);
+    // The Drill tab glows while a Breakthrough waits and another tab is open.
+    const drillCalls = this.navTab !== 'Drill' && canBreakthrough(s);
+    for (const b of this.navButtons) {
+      const on = b.tab === this.navTab;
+      b.bg.setFillStyle(on ? BTN_ON : BTN, on ? BTN_ON_ALPHA : 1)
+        .setStrokeStyle(2, COLOR.accent, b.tab === 'Drill' && drillCalls ? pulse * 2.5 : 0);
+    }
+    for (const o of this.tabObjs) o.obj.setVisible(o.tab === this.navTab);
+    for (const b of this.tabButtons) b.bg.setFillStyle(b.tab === this.upgradesTab ? BTN_ON : BTN, b.tab === this.upgradesTab ? BTN_ON_ALPHA : 1);
     for (const b of this.modeButtons) {
-      b.bg.setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN, b.mode === this.buyMode ? BTN_ON_ALPHA : 1);
+      b.bg.setVisible(open !== null).setFillStyle(b.mode === this.buyMode ? BTN_ON : BTN, b.mode === this.buyMode ? BTN_ON_ALPHA : 1);
+      b.text.setVisible(open !== null);
       if (b.mode === 'bulk') b.text.setText(`x${s.settings.shop.bulkAmount}`);
     }
     for (const r of this.shopRows) {
-      const show = r.tab === this.shopTab;
+      const show = r.tab === open;
       r.box.setVisible(show);
       if (!show) continue;
       const name = UPGRADES.find((u) => u.id === r.id)!.name;
@@ -435,8 +516,8 @@ export class MainScene extends Phaser.Scene {
       r.box.setAlpha(ok ? 1 : 0.4);
       r.glow.clear();
       if (ok) {
-        r.glow.lineStyle(8, GLOW, pulse).strokeRoundedRect(-3, -3, w + 6, h + 6, 6);
-        r.glow.lineStyle(2, GLOW, 1).strokeRect(0, 0, w, h);
+        r.glow.lineStyle(8, GLOW, pulse).strokeRoundedRect(-3, -3, PW + 6, h + 6, 6);
+        r.glow.lineStyle(2, GLOW, 1).strokeRect(0, 0, PW, h);
       }
     }
     this.blockedText.setText(`Miners blocked ${Math.round(minersBlocked(s) * 100)}%`);
@@ -513,13 +594,14 @@ export class MainScene extends Phaser.Scene {
     void this.save();
   }
 
-  /** Return heap (M11): the offline pile lies on the floor beside the Drill. One click sweeps it in. */
+  /** Return heap (M11): the offline pile lies in the corner of the world view. One click sweeps it into the Drill. */
   private createHeap(): void {
-    const gfx = this.world(this.add.graphics().setDepth(2));
-    const label = this.world(this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 8, '', {
+    const gfx = this.add.graphics().setDepth(8);
+    const label = this.add.text(HEAP.x + HEAP.w / 2, HEAP.y - 8, '', {
       ...FONT, fontSize: '12px', align: 'center', lineSpacing: 2, wordWrap: { width: HEAP.w + 4 },
-    }).setOrigin(0.5, 1).setDepth(2).setVisible(false));
-    const zone = this.world(this.add.zone(HEAP.x, HEAP.y - 150, HEAP.w, HEAP.floorY - HEAP.y + 150).setOrigin(0)
+      stroke: CSS.background, strokeThickness: 4,
+    }).setOrigin(0.5, 1).setDepth(8).setVisible(false);
+    const zone = this.add.zone(HEAP.x, HEAP.y - 150, HEAP.w, HEAP.floorY - HEAP.y + 150).setOrigin(0)
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown() || !this.sim.pendingOffline) return;
@@ -528,7 +610,7 @@ export class MainScene extends Phaser.Scene {
         if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, Drill +${r.metres.toFixed(1)} m (depth ${this.sim.drill.depth.toFixed(1)} m)`);
         if (!this.prefs.reduceMotion) this.sweep = { start: this.time.now, from };
         void this.save();
-      }));
+      });
     zone.input!.enabled = false;
     this.heap = { zone, gfx, label };
   }
@@ -595,9 +677,8 @@ export class MainScene extends Phaser.Scene {
       const p = (this.time.now - this.sweep.start) / this.sim.settings.heap.sweepMs;
       if (p >= 1) this.sweep = null;
       else {
-        const v = LAYOUT.drill;
-        const tx = LAYOUT.beltX + LAYOUT.beltW / 2;
-        const ty = v.y + 8;
+        const bay = bayRect(this.range);
+        const { x: tx, y: ty } = this.toScreen(bay.x + bay.w / 2, bay.y + 8);
         this.sweep.from.forEach((f, i) => {
           const q = Math.min(1, Math.max(0, p * 1.4 - (i / this.sweep!.from.length) * 0.4));
           const e = q * q;
@@ -665,9 +746,9 @@ export class MainScene extends Phaser.Scene {
   }
 
   private createSmelt(): void {
-    // Button: bottom of the shop column.
-    const x0 = LAYOUT.shop.x + 16;
-    const w = LAYOUT.shop.w - 32;
+    // Button: bottom of the Drill tab.
+    const x0 = PX;
+    const w = PW;
     const h = 56;
     const box = this.add.container(x0, LAYOUT.height - h - 16);
     const glow = this.add.graphics();
@@ -733,14 +814,15 @@ export class MainScene extends Phaser.Scene {
     const s = this.sim;
     const next = nextGeode(s);
     const ok = canBreakthrough(s);
-    this.smeltBtn.box.setVisible(ok);
-    const w = LAYOUT.shop.w - 32;
+    const drillTab = this.navTab === 'Drill';
+    this.smeltBtn.box.setVisible(ok && drillTab);
+    const w = PW;
     if (ok && next) this.smeltBtn.text.setText(`BREAKTHROUGH\ninto the ${next.name}`);
     this.smeltBtn.glow.clear();
     if (ok) this.smeltBtn.glow.lineStyle(8, COLOR.accent, 0.25 + 0.15 * Math.sin(this.time.now / 250)).strokeRoundedRect(-3, -3, w + 6, 62, 6);
     if (!ok) this.smeltOpen = false;
     const missing = blueprintMissing(s);
-    this.blueprintBtn.box.setVisible(missing.length > 0);
+    this.blueprintBtn.box.setVisible(missing.length > 0 && drillTab);
     if (missing.length > 0) {
       const free = missing.filter((e) => machines(s, e.kind).some((m) => m.slot === null)).length;
       const kinds = KIND_ORDER.filter((k) => missing.some((e) => e.kind === k))
@@ -851,18 +933,20 @@ export class MainScene extends Phaser.Scene {
       box.setDepth(5);
     });
     box.on('drag', (p: Phaser.Input.Pointer) => {
-      if (this.dragging?.kind === kind && this.dragging.index === index) { const w = this.toWorld(p.x, p.y); box.setPosition(w.x, w.y); }
+      if (this.dragging?.kind === kind && this.dragging.index === index) box.setPosition(p.x, p.y);
     });
     box.on('dragend', (p: Phaser.Input.Pointer) => {
       if (this.dragging?.kind !== kind || this.dragging.index !== index) return;
       const { origin } = this.dragging;
       this.dragging = null;
       box.setDepth(2);
+      const v = WORLD_VIEW;
+      const overWorld = p.x >= v.x && p.y >= v.y;
       const wp = this.toWorld(p.x, p.y);
-      const spot = this.spotUnder(wp.x, wp.y);
-      const t = LAYOUT.tray;
+      const spot = overWorld ? this.spotUnder(wp.x, wp.y) : null;
       const placed = spot !== null && run(this.sim, { type: 'place', kind, index, ...spot });
-      const inTray = wp.x >= t.x && wp.x <= t.x + t.w && wp.y >= t.y;
+      // Dropped on the side panel: back to the tray. Anywhere else that isn't a free spot: back where it was.
+      const inTray = p.x < LAYOUT.panel.w;
       if (!placed && !inTray && origin) run(this.sim, { type: 'place', kind, index, ...origin }); // invalid drop: snap back
       void this.save();
     });
@@ -884,7 +968,10 @@ export class MainScene extends Phaser.Scene {
     return null;
   }
 
-  /** The box of each machine where it belongs now: beside its slot, or in the tray. */
+  /**
+   * The box of each machine where it belongs now: beside its slot (world camera), or in the tray or under the pointer
+   * (UI camera, so it keeps its size however far the world is zoomed out). The tray shows on the Machines tab.
+   */
   private syncMachines(): void {
     const s = this.sim;
     const t = LAYOUT.tray;
@@ -908,12 +995,15 @@ export class MainScene extends Phaser.Scene {
           const a = m as Assembler;
           o.box.setFillStyle(color, a.busy ? 0.3 + 0.1 * Math.sin(this.visualNow / 90) : 0.14);
         }
-        if (this.dragging?.kind === kind && this.dragging.index === i) return;
+        const drag = this.dragging?.kind === kind && this.dragging.index === i;
+        o.box.cameraFilter = m.slot !== null && !drag ? this.uiCam.id : this.cameras.main.id;
+        o.box.setVisible(m.slot !== null || drag || this.navTab === 'Machines');
+        if (drag) return;
         if (m.slot !== null) o.box.setPosition(machineCx(laneOffset(s, m.lane)), slotCy(m.slot));
         else {
           const col = k % t.cols;
           const row = Math.floor(k / t.cols);
-          o.box.setPosition(t.x + mw / 2 + col * ((t.w - mw) / (t.cols - 1)), t.y + 30 + row * t.rowH);
+          o.box.setPosition(t.x + mw / 2 + col * ((t.w - mw) / (t.cols - 1)), t.y + 34 + row * t.rowH);
           k++;
         }
       });
@@ -1218,6 +1308,7 @@ export class MainScene extends Phaser.Scene {
     this.juice.settings = s.settings;
     this.juice.timeScale = scale;
     this.playPops();
+    this.updateCamera(deltaMs);
     this.syncMachines();
     this.draw();
     this.juice.draw(s, this.visualNow, this.prefs.reduceMotion);
@@ -1229,7 +1320,7 @@ export class MainScene extends Phaser.Scene {
     this.updateShop();
     this.updateHeap();
     this.updateProgress();
-    this.guide.update(this.time.now, (step) => this.guideTarget(step), this.shopTab, picking || smelting || s.pendingOffline !== null,
+    this.guide.update(this.time.now, (step) => this.guideTarget(step), this.openShopTab() ?? this.navTab, picking || smelting || s.pendingOffline !== null,
       this.prefs.reduceMotion);
     this.muteText.setText(this.prefs.muted ? 'Sound off' : 'Sound on');
     this.motionText.setText(this.prefs.reduceMotion ? 'Motion reduced' : 'Motion on');
@@ -1310,14 +1401,7 @@ export class MainScene extends Phaser.Scene {
     g.lineStyle(1, k === 0 ? COLOR.dim : COLOR.rails, 0.5);
     g.lineBetween(bx0 - 3.5, top, bx0 - 3.5, bottom);
     g.lineBetween(bx1 + 0.5, top, bx1 + 0.5, bottom);
-    // Its foot: the main lane runs into the Drill (DrillUi draws the chute); a side lane ends in a coin grate,
-    // unless the Twin Intake carries it to the Drill.
-    const toDrill = k === 0 || (Math.abs(off) === 1 && sideIntakeOn(s));
-    if (!toDrill) {
-      g.fillStyle(COLOR.rails).fillRect(bx0 - 4, bottom, LAYOUT.beltW + 8, 8);
-      g.fillStyle(TIER_COLORS[2], 0.7);
-      for (let x = bx0 + 2; x < bx1 - 2; x += 6) g.fillRect(x, bottom + 2, 3, 4);
-    }
+    // Its foot runs into the lane's hatch on the Drill (U2: DrillUi draws the chutes and hatches).
     // Miners: a small pip on the left rail beside its slot, lit as its next drop gets ready.
     const p = LAYOUT.minerPip;
     for (const m of s.lanes[k].miners) {
@@ -1336,11 +1420,6 @@ export class MainScene extends Phaser.Scene {
     const n = s.settings.slotCount;
     g.clear();
     this.drawGeode();
-
-    // Tray background (left column, under the Drill panel).
-    const tr = LAYOUT.tray;
-    g.fillStyle(COLOR.rings, 0.85).fillRect(tr.x - 8, tr.y - 8, tr.w + 16, tr.h);
-    g.lineStyle(1, COLOR.rails).strokeRect(tr.x - 8, tr.y - 8, tr.w + 16, tr.h);
 
     // Ghost gaps: while dragging a machine, outline every spot it could go.
     if (this.dragging) {
@@ -1416,16 +1495,50 @@ export class MainScene extends Phaser.Scene {
       }
     });
 
-    // Machines: contents and arms, drawn where each box is now (tray, gap or mid-drag).
+    // Machines: contents and arms, drawn where each box is now: in the world (a gap), or on the UI (tray, mid-drag).
     this.smelterGfx.clear();
-    const mg = this.smelterGfx;
-    s.smelters.forEach((m, i) => { const o = this.machineObjs.smelter[i]; if (o) this.drawSmelter(mg, m, o.box.x, o.box.y, now); });
-    s.arms.forEach((a, i) => { const o = this.machineObjs.arm[i]; if (o) this.drawTransfer(mg, a, o.box.x, o.box.y, now); });
-    s.assemblers.forEach((a, i) => { const o = this.machineObjs.assembler[i]; if (o) this.drawAssembler(mg, a, o.box.x, o.box.y, now); });
+    this.trayGfx.clear();
+    const gfxOf = (o: MachineObj | undefined) => (o && o.box.visible ? (o.box.cameraFilter === this.uiCam.id ? this.smelterGfx : this.trayGfx) : null);
+    s.smelters.forEach((m, i) => { const o = this.machineObjs.smelter[i]; const mg = gfxOf(o); if (mg) this.drawSmelter(mg, m, o.box.x, o.box.y, now); });
+    s.arms.forEach((a, i) => { const o = this.machineObjs.arm[i]; const mg = gfxOf(o); if (mg) this.drawTransfer(mg, a, o.box.x, o.box.y, now); });
+    s.assemblers.forEach((a, i) => { const o = this.machineObjs.assembler[i]; const mg = gfxOf(o); if (mg) this.drawAssembler(mg, a, o.box.x, o.box.y, now); });
   }
 
-  /** The world point under a screen point (the world camera is zoomed). */
+  /**
+   * U2: eases the lane range toward the lanes owned, then fits the world camera to it: as zoomed out as the lanes and
+   * the Drill need (down to look.zoomMin), never zoomed in past 1. Reduce motion jumps straight there.
+   */
+  private updateCamera(deltaMs: number): void {
+    const look = this.sim.settings.look;
+    const target = laneRange(this.sim);
+    const k = this.prefs.reduceMotion ? 1 : 1 - Math.pow(1 - look.zoomLerp, (deltaMs / 1000) * 60);
+    this.range.lo += (target.lo - this.range.lo) * k;
+    this.range.hi += (target.hi - this.range.hi) * k;
+    const b = worldBounds(this.range);
+    const v = WORLD_VIEW;
+    const fit = Math.min((v.w - 32) / b.w, v.h / b.h);
+    const zoom = Math.min(1, Math.max(look.zoomMin, fit));
+    this.view = { cx: b.x + b.w / 2, cy: b.y + b.h / 2, zoom };
+    this.cameras.main.setZoom(zoom).centerOn(this.view.cx, this.view.cy);
+  }
+
+  /** The world point under a screen point (the world camera is zoomed and sits in WORLD_VIEW). */
   private toWorld(x: number, y: number): { x: number; y: number } {
-    const p = this.cameras.main.getWorldPoint(x, y);
-    return { x: p.x, y: p.y };
+    const v = WORLD_VIEW;
+    const { cx, cy, zoom } = this.view;
+    return { x: cx + (x - v.x - v.w / 2) / zoom, y: cy + (y - v.y - v.h / 2) / zoom };
+  }
+
+  /** The screen point of a world point. */
+  private toScreen(x: number, y: number): { x: number; y: number } {
+    const v = WORLD_VIEW;
+    const { cx, cy, zoom } = this.view;
+    return { x: v.x + v.w / 2 + (x - cx) * zoom, y: v.y + v.h / 2 + (y - cy) * zoom };
+  }
+
+  /** A world rectangle on screen. */
+  private screenRect(r: Rect): Rect {
+    const p = this.toScreen(r.x, r.y);
+    const z = this.view.zoom;
+    return { x: p.x, y: p.y, w: r.w * z, h: r.h * z };
   }}

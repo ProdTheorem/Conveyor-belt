@@ -1,16 +1,17 @@
-// The Great Drill on screen (SPEC_DRILL.md D1): the bay at the foot of the belt, the Drill drawn from simple shapes
-// that change with its parts, its stats, the parts panel (build, cancel, equip), and the juice for eating, breaking a
-// layer and finishing a part. Drawing and input only: every rule lives in src/sim/drill.ts.
+// The Great Drill on screen (SPEC_DRILL.md D1, U2): the bay under the feet of every lane, the Drill drawn from simple
+// shapes that change with its parts and span every lane with one hatch per lane, the Drill tab of the side panel
+// (stats, build, cancel, equip), and the juice for eating, breaking a layer and finishing a part. Drawing and input
+// only: every rule lives in src/sim/drill.ts and src/sim/sim.ts.
 import Phaser from 'phaser';
 import type { SimState, Tier } from '../sim/sim';
-import { TIER_NAMES, laneOffset } from '../sim/sim';
+import { TIER_NAMES, hatchIntake, laneOffset } from '../sim/sim';
 import {
   PART_SLOTS, PartId, PartSlot, burnRate, geodeLayers, slotOpen, currentGeode, frameLevel, totalDepth, currentLayer, layerProgress, drillMaxed, drillOn, drillStarved, geodeFloor,
   metresPerSecond, edibleFrom, partBuilt, partEquipped, partSpec, partUnlocked, partsFor,
 } from '../sim/drill';
 import { canBreakthrough } from '../sim/breakthrough';
 import { run } from '../sim/commands';
-import { LAYOUT, laneLeft } from './layout';
+import { LAYOUT, LaneRange, WORLD_VIEW, bayRect, laneCx, laneLeft, slotTop } from './layout';
 import { COLOR, CSS, FONT_NUM, FONT_TEXT, TIER_COLORS, TIER_CSS } from './palette';
 
 type Wrap = <T extends Phaser.GameObjects.GameObject>(o: T) => T;
@@ -23,6 +24,10 @@ export interface DrillHooks {
   /** Visual slow motion for `ms` real milliseconds (the sim keeps its speed). */
   slowMo(ms: number): void;
   reduceMotion(): boolean;
+  /** U2: the lane range shown now (eased), which sets the bay's and the body's width. */
+  range(): LaneRange;
+  /** U2: true while the side panel shows the Drill tab. */
+  panelVisible(): boolean;
 }
 
 /** A layer's colour: a palette token named in settings.drill.layers. */
@@ -35,24 +40,21 @@ export function layerCss(name: string): string {
   return (CSS as Record<string, string>)[name] ?? CSS.dim;
 }
 
-const BELT_CX = LAYOUT.beltX + LAYOUT.beltW / 2;
 const FLAME = TIER_COLORS[1];
 const FLAME_CORE = TIER_COLORS[2];
 /** Shadow lines on the copper Crusher drum. */
 const FURNACE_DARK = COLOR.soil;
 /** Stable 0..1 hash for strata and pebbles. */
 const hash01 = (n: number) => { const x = Math.sin(n * 12.9898 + 78.233) * 43758.5453; return x - Math.floor(x); };
-/** Left of the bay: stats and the geode-floor note, right-aligned to this x. */
-const STATS_X = LAYOUT.drill.x - 6;
 const ROW_H = 22;
+/** Hatch on the body under each lane's foot: width and height. */
+const HATCH = { w: 34, h: 7 };
 
 type NoneId = 'none-thrusters' | 'none-booster' | 'none-intake';
 type RowId = PartId | NoneId;
 const isNone = (id: RowId): id is NoneId => id.startsWith('none-');
 const noneSlot = (id: NoneId) => id.slice(5) as 'thrusters' | 'booster' | 'intake';
 const SLOT_NAME: Record<PartSlot, string> = { bit: 'Bit', thrusters: 'Thrusters', booster: 'Booster', intake: 'Intake' };
-/** Height of the parts panel card (D3: four slots). */
-const PANEL_H = 398;
 
 interface Row {
   id: RowId;
@@ -64,6 +66,10 @@ interface Row {
 
 export class DrillUi {
   private gfx: Phaser.GameObjects.Graphics;
+  /** The Drill tab's objects (UI camera), shown while that tab is open. */
+  private panel: Phaser.GameObjects.Container;
+  /** The bay this frame, from the eased lane range. */
+  private bay = bayRect({ lo: 0, hi: 0 });
   private stats: Phaser.GameObjects.Text;
   private floorNote: Phaser.GameObjects.Text;
   private buildLine: Phaser.GameObjects.Text;
@@ -90,28 +96,27 @@ export class DrillUi {
   constructor(private scene: Phaser.Scene, world: Wrap, private sim: () => SimState, private hooks: DrillHooks) {
     const font = { fontFamily: FONT_TEXT, color: CSS.text };
     this.gfx = world(scene.add.graphics().setDepth(4));
-    this.stats = world(scene.add.text(STATS_X, LAYOUT.drill.y + 4, '', {
-      fontFamily: FONT_NUM, fontSize: '11px', color: CSS.dim, align: 'right', lineSpacing: 3,
-    }).setOrigin(1, 0).setDepth(4));
-    // D3: in the shop column, above the Breakthrough button (the lanes fill the middle of the screen).
-    this.floorNote = scene.add.text(LAYOUT.shop.x + LAYOUT.shop.w / 2, 540, '', {
-      ...font, fontSize: '13px', color: TIER_CSS[4], align: 'center', wordWrap: { width: LAYOUT.shop.w - 40 },
-    }).setOrigin(0.5, 0).setDepth(4);
-    const b = LAYOUT.drill;
-    this.buildLine = world(scene.add.text(b.x + b.w - 6, b.y + 6, '', {
+    const p = { x: LAYOUT.panel.pad, y: LAYOUT.panel.contentY, w: LAYOUT.panel.w - 2 * LAYOUT.panel.pad };
+    this.panel = scene.add.container(0, 0);
+    // U2: the readout heads the Drill tab, where it is easy to find.
+    this.stats = scene.add.text(p.x, p.y + 22, '', { fontFamily: FONT_NUM, fontSize: '11px', color: CSS.text, lineSpacing: 3 });
+    // Above the Breakthrough button, at the foot of the Drill tab.
+    this.floorNote = scene.add.text(p.x + p.w / 2, 536, '', {
+      ...font, fontSize: '13px', color: TIER_CSS[4], align: 'center', wordWrap: { width: p.w },
+    }).setOrigin(0.5, 0);
+    this.buildLine = world(scene.add.text(0, LAYOUT.drill.y + 6, '', {
       fontFamily: FONT_NUM, fontSize: '11px', color: CSS.text, align: 'right', lineSpacing: 2,
     }).setOrigin(1, 0).setDepth(5));
-    this.banner = world(scene.add.text(BELT_CX, 330, '', {
+    // The banner sits over the middle of the world view, at the UI's size however far the world zooms out.
+    this.banner = scene.add.text(WORLD_VIEW.x + WORLD_VIEW.w / 2, 330, '', {
       ...font, fontSize: '24px', align: 'center', stroke: CSS.background, strokeThickness: 5,
-    }).setOrigin(0.5).setDepth(7).setVisible(false));
+    }).setOrigin(0.5).setDepth(7).setVisible(false);
 
-    // Parts panel (UI camera): Bit and Thrusters, one row per part. Click a built part to equip it; click an
-    // unlocked one to select it, then Build.
-    const p = LAYOUT.drillPanel;
-    // A card behind the panel, like the guide box above it.
-    scene.add.rectangle(p.x - 8, p.y - 8, p.w + 16, PANEL_H, COLOR.rings, 0.9).setOrigin(0).setStrokeStyle(1, COLOR.rails);
-    scene.add.text(p.x, p.y, 'THE DRILL', { ...font, fontSize: '13px', fontStyle: '500', color: CSS.accent });
-    let y = p.y + 22;
+    // Parts (Drill tab): one row per part under its slot. Click a built part to equip it; click an unlocked one to
+    // select it, then Build.
+    const title = scene.add.text(p.x, p.y + 4, 'THE DRILL', { ...font, fontSize: '13px', fontStyle: '500', color: CSS.accent });
+    this.panel.add([title, this.stats, this.floorNote]);
+    let y = p.y + 60;
     const addRow = (id: RowId, slot: PartSlot) => {
       const bg = scene.add.rectangle(p.x, y, p.w, ROW_H - 2, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
         .setInteractive({ useHandCursor: true })
@@ -121,11 +126,14 @@ export class DrillUi {
       const name = scene.add.text(p.x + 8, y + 3, '', { ...font, fontSize: '13px' });
       const status = scene.add.text(p.x + p.w - 8, y + 3, '', { ...font, fontSize: '12px', color: CSS.dim }).setOrigin(1, 0);
       this.rows.push({ id, slot, bg, name, status });
+      this.panel.add([bg, name, status]);
       y += ROW_H;
     };
     const s = sim();
     for (const slot of PART_SLOTS) {
-      this.slotLabels.push({ slot, text: scene.add.text(p.x, y + 2, SLOT_NAME[slot], { ...font, fontSize: '12px', color: CSS.dim }) });
+      const label = scene.add.text(p.x, y + 2, SLOT_NAME[slot], { ...font, fontSize: '12px', color: CSS.dim });
+      this.slotLabels.push({ slot, text: label });
+      this.panel.add(label);
       y += 18;
       if (slot !== 'bit') addRow(`none-${slot}`, slot);
       for (const id of partsFor(s, slot)) addRow(id, slot);
@@ -137,6 +145,7 @@ export class DrillUi {
     const btext = scene.add.text(p.x + p.w / 2, y + 13, '', { ...font, fontSize: '13px' }).setOrigin(0.5);
     this.buildBtn = { bg: bbg, text: btext };
     this.detail = scene.add.text(p.x, y + 32, '', { ...font, fontSize: '12px', color: CSS.dim, wordWrap: { width: p.w } });
+    this.panel.add([bbg, btext, this.detail]);
   }
 
   private clickRow(id: RowId): void {
@@ -176,10 +185,10 @@ export class DrillUi {
     if (id === 'none-booster') {
       return slotOpen(s, 'booster') ? 'No booster.' : 'The booster slot opens with a bigger Frame at your first Breakthrough.';
     }
-    if (id === 'none-intake') return 'One intake: only the main lane feeds the Drill. Other lanes sell at their foot.';
+    if (id === 'none-intake') return 'Only the main lane\'s hatch is open. Every other lane\'s hatch is closed and sells what reaches it.';
     const p = partSpec(s, id);
     const parts: string[] = [];
-    if (p.sideIntake > 0) parts.push('The two lanes beside the main lane feed the Drill too, through a second intake with its own burn rate.');
+    if (p.sideIntake > 0) parts.push('Opens the hatches of the two lanes beside the main lane; they feed a second intake with its own burn rate.');
     if (p.reach > 0) parts.push(`Also eats ${p.reach} tier below what the other parts allow; those gems dig ×${p.reachMul}.`);
     if (p.burnRate > 0) parts.push(`Burns ${p.burnRate} gems/s.`);
     parts.push(p.minTier > 0 ? `Eats ${TIER_NAMES[p.minTier]} and up (${TIER_NAMES[p.minTier - 1]} sells).` : 'Eats any tier.');
@@ -216,6 +225,8 @@ export class DrillUi {
   /** Per frame: drain the Drill's events, then draw the bay, the Drill, the stats and the panel. */
   update(now: number): void {
     const s = this.sim();
+    this.bay = bayRect(this.hooks.range());
+    this.panel.setVisible(this.hooks.panelVisible());
     this.playEvents(now);
     this.animate(now);
     this.drawDrill(now);
@@ -242,11 +253,12 @@ export class DrillUi {
         this.heat = Math.min(1, this.heat + l.heatPerGem);
         this.lastTier = e.tier;
         if (sparks++ < 2) {
-          this.hooks.sparks(BELT_CX, LAYOUT.drill.y + LAYOUT.drill.h - 6, e.tier, l.eatSparks);
-          this.debris(BELT_CX, LAYOUT.drill.y + LAYOUT.drill.h - 8, l.debris);
+          const cx = this.bay.x + this.bay.w / 2;
+          this.hooks.sparks(cx, this.bay.y + this.bay.h - 6, e.tier, l.eatSparks);
+          this.debris(cx, this.bay.y + this.bay.h - 8, l.debris);
         }
       } else if (e.kind === 'hopper') {
-        if (sparks++ < 2) this.hooks.sparks(BELT_CX, LAYOUT.drill.y + 14, e.tier, 3);
+        if (sparks++ < 2) this.hooks.sparks(this.bay.x + this.bay.w / 2, this.bay.y + 14, e.tier, 3);
       } else if (e.kind === 'break') {
         const layers = geodeLayers(s);
         const broke = layers[e.layer - 1];
@@ -295,7 +307,7 @@ export class DrillUi {
       c.y += c.vy * dt;
       c.life -= dt;
     }
-    this.chunks = this.chunks.filter((c) => c.life > 0 && c.y < LAYOUT.drill.y + LAYOUT.drill.h);
+    this.chunks = this.chunks.filter((c) => c.life > 0 && c.y < this.bay.y + this.bay.h);
   }
 
   /** Rock chips thrown up either side of the bit tip when a gem is eaten. */
@@ -311,16 +323,22 @@ export class DrillUi {
     }
   }
 
-  /** Body width: drill.look.bodyShare of the bay, plus growPerPart for each part built after the first. */
+  /**
+   * Body width: drill.look.bodyShare of the smallest bay, plus growPerPart for each part built after the first; and
+   * always wide enough to reach under every lane (U2), with room for the outer hatches.
+   */
   private bodyWidth(s: SimState): number {
     const l = s.settings.drill.look;
+    const d = LAYOUT.drill;
     const grow = l.growPerPart * (s.drill.built.length - 1) + s.settings.drill.frameGrowth * frameLevel(s);
-    return Math.min(LAYOUT.drill.w - 110, LAYOUT.drill.w * l.bodyShare + grow);
+    const r = this.hooks.range();
+    const lanes = laneLeft(r.hi) - laneLeft(r.lo) + LAYOUT.beltW + 2 * HATCH.w;
+    return Math.max(lanes, Math.min(d.minW - 110, d.minW * l.bodyShare + grow));
   }
 
   /** The bay: the current layer's rock with strata that scroll up as the Drill digs, and the next layer rising near the floor. */
   private drawBay(g: Phaser.GameObjects.Graphics, s: SimState): void {
-    const b = LAYOUT.drill;
+    const b = this.bay;
     const rock = layerColor(currentLayer(s).color);
     g.fillStyle(COLOR.background).fillRect(b.x, b.y, b.w, b.h);
     g.fillStyle(rock, 0.28).fillRect(b.x, b.y, b.w, b.h);
@@ -363,14 +381,14 @@ export class DrillUi {
   private drawDrill(now: number): void {
     const s = this.sim();
     const g = this.gfx;
-    const b = LAYOUT.drill;
+    const b = this.bay;
     const l = s.settings.drill.look;
     g.clear();
     this.drawBay(g, s);
 
     const reduce = this.hooks.reduceMotion();
     const shake = reduce ? 0 : this.heat;
-    const cx = BELT_CX + Math.sin(now / 17) * 1.2 * shake;
+    const cx = b.x + b.w / 2 + Math.sin(now / 17) * 1.2 * shake;
     const bw = this.bodyWidth(s);
     const top = b.y + 6 + Math.sin(now / 23) * 0.8 * shake;
     const bh = l.bodyH;
@@ -388,13 +406,11 @@ export class DrillUi {
     g.fillStyle(COLOR.background, 0.7).fillPoints([
       { x: cx - 26, y: bitY }, { x: cx + 26, y: bitY }, { x: cx + 18, y: b.y + b.h }, { x: cx - 18, y: b.y + b.h },
     ], true);
-    // D3: the Twin Intake's chutes from the lanes beside the main one, behind everything.
-    if (s.drill.intake) this.drawIntake(g, s, cx, top, bw, off, false, 1, dropOff(s.drill.intake));
-    // Chute from the foot of the belt into the intake.
-    g.fillStyle(COLOR.belt).fillPoints([
-      { x: LAYOUT.beltX - 2, y: b.y }, { x: LAYOUT.beltX + LAYOUT.beltW + 2, y: b.y },
-      { x: cx + 12, y: top + 4 }, { x: cx - 12, y: top + 4 },
-    ], true);
+    // U2: a short chute from the foot of every lane down to its hatch on the body, behind everything.
+    for (let k = 0; k < s.lanes.length; k++) {
+      const lx = laneLeft(laneOffset(s, k));
+      g.fillStyle(COLOR.belt).fillRect(lx - 2, slotTop(s.settings.slotCount), LAYOUT.beltW + 4, top - slotTop(s.settings.slotCount) + 2);
+    }
 
     // Frame (D2): landing legs braced on the rock, one more pair per Breakthrough.
     this.drawFrame(g, s, cx, top, bw, bh, off);
@@ -430,15 +446,15 @@ export class DrillUi {
     g.fillStyle(glow, (0.25 + 0.75 * this.heat) * off).fillCircle(cx, top + bh / 2 - 1, 6.5);
     g.fillStyle(COLOR.text, 0.6 * this.heat * off).fillCircle(cx - 2, top + bh / 2 - 3, 2);
     g.lineStyle(2, COLOR.dim, off).strokeCircle(cx, top + bh / 2 - 1, 9);
-    // Intake mouth on top.
-    g.fillStyle(COLOR.background, off).fillRoundedRect(cx - 14, top - 2, 28, 6, 2);
+    // A hatch on top under every lane: open ones feed the Drill, closed ones sell (U2).
+    this.drawHatches(g, s, top, off, dropOff(s.drill.intake ?? 'twin'));
     // Ghost of the part being built: an outline that fills in as its gems arrive.
     const id = s.drill.building;
     if (id) {
       const frac = s.drill.hopper[id] / Math.max(1, partSpec(s, id).cost);
       if (partSpec(s, id).slot === 'bit') this.drawBit(g, id, cx, bitY, 1, true, frac);
       else if (partSpec(s, id).slot === 'booster') this.drawBooster(g, id, cx, top, bw, bitY, now, 1, true, frac);
-      else if (partSpec(s, id).slot === 'intake') this.drawIntake(g, s, cx, top, bw, 1, true, frac, 0);
+      else if (partSpec(s, id).slot === 'intake') this.drawIntakeGhost(g, s, top, frac);
       else this.drawThrusters(g, id, cx, top, bw, 0, now, 1, true, frac);
     }
     // Rock chips.
@@ -446,30 +462,36 @@ export class DrillUi {
   }
 
   /**
-   * Twin Intake (D3): a funnel on each top corner of the body, with a chute down from the foot of each lane beside the
-   * main one (when that lane is owned).
+   * The hatches (U2): one on the body's top under each lane. An open hatch is a dark mouth (the Twin Intake's two get a
+   * rim in its colour, dropping in when it is built); a closed hatch is a lid with a row of gold coin slots: it sells.
    */
-  private drawIntake(
-    g: Phaser.GameObjects.Graphics, s: SimState, cx: number, top: number, bw: number, alpha: number, ghost: boolean,
-    frac: number, dy: number,
-  ): void {
-    const b = LAYOUT.drill;
-    for (const side of [-1, 1]) {
-      const fx = cx + side * (bw / 2 - 18);
-      const owned = s.lanes.some((_, k) => laneOffset(s, k) === side);
-      if (owned && !ghost) {
-        const lx = laneLeft(side);
-        g.fillStyle(COLOR.belt, alpha).fillPoints([
-          { x: lx - 2, y: b.y }, { x: lx + LAYOUT.beltW + 2, y: b.y }, { x: fx + 7, y: top - 4 + dy }, { x: fx - 7, y: top - 4 + dy },
-        ], true);
-        g.lineStyle(1, COLOR.rails, alpha).lineBetween(lx - 2, b.y, fx - 7, top - 4 + dy).lineBetween(lx + LAYOUT.beltW + 2, b.y, fx + 7, top - 4 + dy);
+  private drawHatches(g: Phaser.GameObjects.Graphics, s: SimState, top: number, alpha: number, dy: number): void {
+    for (let k = 0; k < s.lanes.length; k++) {
+      const x = laneCx(laneOffset(s, k)) - HATCH.w / 2;
+      const y = top - 2;
+      const intake = hatchIntake(s, k);
+      if (intake === null) {
+        g.fillStyle(COLOR.rails, alpha).fillRoundedRect(x, y - 1, HATCH.w, HATCH.h + 1, 2);
+        g.fillStyle(TIER_COLORS[2], 0.75 * alpha);
+        for (let sx = x + 4; sx < x + HATCH.w - 4; sx += 6) g.fillRect(sx, y + 1, 3, HATCH.h - 3);
+        g.lineStyle(1, COLOR.dim, alpha).strokeRoundedRect(x, y - 1, HATCH.w, HATCH.h + 1, 2);
+        continue;
       }
-      const pts = [
-        { x: fx - 13, y: top - 10 + dy }, { x: fx + 13, y: top - 10 + dy }, { x: fx + 6, y: top + 4 + dy }, { x: fx - 6, y: top + 4 + dy },
-      ];
-      g.fillStyle(ghost ? COLOR.accent : COLOR.rails, ghost ? 0.1 + 0.6 * frac : alpha).fillPoints(pts, true);
-      g.lineStyle(1.5, ghost ? COLOR.accent : COLOR.dim, ghost ? 0.9 : alpha).strokePoints(pts, true);
-      if (!ghost) g.fillStyle(TIER_COLORS[5], alpha).fillRect(fx - 13, top - 11 + dy, 26, 3);
+      g.fillStyle(COLOR.background, alpha).fillRoundedRect(x, y, HATCH.w, HATCH.h - 1, 2);
+      if (intake === 1) {
+        g.fillStyle(TIER_COLORS[5], alpha).fillRect(x - 3, y - 3 + dy, HATCH.w + 6, 3);
+        g.lineStyle(1.5, TIER_COLORS[5], alpha).strokeRoundedRect(x - 2, y - 2 + dy, HATCH.w + 4, HATCH.h + 2, 2);
+      }
+    }
+  }
+
+  /** The Twin Intake being built: the two hatches it will open fill in as its Gears arrive. */
+  private drawIntakeGhost(g: Phaser.GameObjects.Graphics, s: SimState, top: number, frac: number): void {
+    for (const side of [-1, 1]) {
+      if (!s.lanes.some((_, k) => laneOffset(s, k) === side)) continue;
+      const x = laneCx(side) - HATCH.w / 2 - 2;
+      g.fillStyle(COLOR.accent, 0.1 + 0.6 * frac).fillRect(x, top - 4, HATCH.w + 4, HATCH.h + 2);
+      g.lineStyle(2, COLOR.accent, 0.9).strokeRect(x, top - 4, HATCH.w + 4, HATCH.h + 2);
     }
   }
 
@@ -477,7 +499,7 @@ export class DrillUi {
   private drawFrame(g: Phaser.GameObjects.Graphics, s: SimState, cx: number, top: number, bw: number, bh: number, alpha: number): void {
     const lvl = frameLevel(s);
     if (lvl <= 0) return;
-    const floor = LAYOUT.drill.y + LAYOUT.drill.h - 2;
+    const floor = this.bay.y + this.bay.h - 2;
     for (let k = 0; k < Math.min(lvl, 3); k++) {
       for (const side of [-1, 1]) {
         const x0 = cx + side * (bw / 2 - 18 - k * 16);
@@ -537,7 +559,7 @@ export class DrillUi {
     const fill = ghost ? 0.1 + 0.6 * frac : alpha;
     const edge = ghost ? COLOR.accent : COLOR.dim;
     const spin = this.spin;
-    const bottom = LAYOUT.drill.y + LAYOUT.drill.h - 3;
+    const bottom = this.bay.y + this.bay.h - 3;
     if (id === 'spiral') {
       const h = Math.min(44, bottom - y0);
       const hw = 16;
@@ -637,19 +659,18 @@ export class DrillUi {
       this.stats.setText('Drill off (test panel)');
     } else {
       this.stats.setText([
-        `Drill starved ${pct(drillStarved(s))}`,
-        `Drill maxed ${pct(drillMaxed(s))}`,
-        `${fmt(metresPerSecond(s) * s.gameSpeed)} m/s · ${burnRate(s)} gems/s`,
-        `eats ${edibleFrom(s) > 0 ? `${TIER_NAMES[edibleFrom(s)]}+` : 'any tier'}`,
+        `${fmt(metresPerSecond(s) * s.gameSpeed)} m/s · ${burnRate(s)} gems/s · eats ${edibleFrom(s) > 0 ? `${TIER_NAMES[edibleFrom(s)]}+` : 'any tier'}`,
+        `starved ${pct(drillStarved(s))} · maxed ${pct(drillMaxed(s))}`,
       ]);
     }
     this.floorNote.setText(!geodeFloor(s) ? '' : canBreakthrough(s)
-      ? 'Geode floor reached! Break through when you are ready (bottom right).'
+      ? 'Geode floor reached! Break through when you are ready (below).'
       : 'Deepest geode reached. More geodes come in a later milestone.');
     const id = s.drill.building;
     if (id) {
       const p = partSpec(s, id);
-      this.buildLine.setText([p.name, `${s.drill.hopper[id]} / ${p.cost} ${TIER_NAMES[p.costTier]}`]).setColor(TIER_CSS[p.costTier]);
+      this.buildLine.setText([p.name, `${s.drill.hopper[id]} / ${p.cost} ${TIER_NAMES[p.costTier]}`]).setColor(TIER_CSS[p.costTier])
+        .setX(this.bay.x + this.bay.w - 6);
     } else this.buildLine.setText('');
     // The break banner fades after 3 s.
     const age = now - this.bannerAt;

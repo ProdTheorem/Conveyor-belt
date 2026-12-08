@@ -5,9 +5,10 @@ import { TABS, type ShopTab } from '../sim/shop';
 import { run } from '../sim/commands';
 import { GUIDE_STEPS, GUIDE_TEXT, GuideStep, guideStep, updateGuide } from '../sim/guide';
 import { COLOR, CSS, FONT_TEXT } from './palette';
+import { WORLD_VIEW } from './layout';
 
-/** Left of the miners, clear of the test panel (x 0–280). */
-const BOX = { x: 292, y: 52, w: 218, pad: 12 };
+/** Top left of the world view, right of the side panel (U2). */
+const BOX = { x: WORLD_VIEW.x + 12, y: 52, w: 218, pad: 12 };
 
 export interface Rect { x: number; y: number; w: number; h: number }
 
