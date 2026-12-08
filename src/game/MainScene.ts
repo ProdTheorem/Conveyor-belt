@@ -2,13 +2,12 @@ import Phaser from 'phaser';
 import { defaultSettings } from '../sim/settings';
 import {
   SimState, createState, advance, coinsPerSecond, minersBlocked, fillEmpty, TIER_NAMES, masteryLevel, Tier, Smelter,
-  TransferArm, Assembler, MachineKind, canPlace, place, removeMachine, machines, laneOffset, gapLanes, smelterOutput,
-  cycleSmelterTier, cycleArmFilter, cycleAssemblerRecipe, recipeInputs, craftedTier, isGem,
+  TransferArm, Assembler, MachineKind, canPlace, machines, laneOffset, gapLanes, smelterOutput, recipeInputs, craftedTier, isGem,
 } from '../sim/sim';
 import { GuideStep, startNewGame } from '../sim/guide';
 import { GuideUi, Rect } from './guideUi';
 import {
-  BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, buy, buyMiner, quote, isMaxed, level, maxLevel, describe,
+  BuyMode, ShopTab, TABS, UPGRADES, UpgradeId, fpsTestSetup, quote, isMaxed, level, maxLevel, describe,
 } from '../sim/shop';
 import { formatNumber, withCommas } from '../sim/format';
 import { LAYOUT, laneCx, laneLeft, machineCx, slotCy, slotTop } from './layout';
@@ -17,10 +16,11 @@ import { DIAMOND_FACETS, geodeRings, shapeAt } from './geode';
 import { Juice } from './juice';
 import { TestPanel } from './TestPanel';
 import { Prefs, defaultPrefs, loadGame, saveJson } from '../sim/save';
-import { collectOffline, formatDuration, goOffline, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
+import { formatDuration, heapNuggets, offlineCapSeconds, resumeAfterGap } from '../sim/offline';
 import { keepCorruptSave, readBackup, readSave, storageName, writeSave, writeSaveSync } from './storage';
-import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress, pickCard } from '../sim/cards';
-import { blueprintMissing, breakthrough, canBreakthrough, nextGeode, restoreBlueprint } from '../sim/breakthrough';
+import { CARD_TEXT, currentOffer, factoryLevel, milestoneProgress } from '../sim/cards';
+import { run } from '../sim/commands';
+import { blueprintMissing, canBreakthrough, nextGeode } from '../sim/breakthrough';
 import { DrillUi, layerColor, layerCss } from './drillUi';
 import { currentGeode, currentLayer, layerProgress, layerStart, sideIntakeOn } from '../sim/drill';
 
@@ -349,7 +349,7 @@ export class MainScene extends Phaser.Scene {
       const bg = this.add.rectangle(0, 0, w, h, COLOR.rings).setOrigin(0).setStrokeStyle(1, COLOR.rails)
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
-          if (p.leftButtonDown() && buy(this.sim, u.id, this.buyMode) > 0) void this.save();
+          if (p.leftButtonDown() && run(this.sim, { type: 'buy', id: u.id, mode: this.buyMode }) > 0) void this.save();
         });
       const title = this.add.text(12, 9, '', { ...FONT, fontSize: '14px' });
       const detail = this.add.text(12, 34, '', { ...FONT, fontSize: '12px', color: CSS.dim });
@@ -500,7 +500,7 @@ export class MainScene extends Phaser.Scene {
 
   /** Test panel time skip: as if the game had been closed for `hours`. */
   timeSkip(hours: number): void {
-    const r = goOffline(this.sim, hours * 3600);
+    const r = run(this.sim, { type: 'timeSkip', seconds: hours * 3600 });
     console.log(`time skip +${hours}h: ${r ? `pile now ${formatNumber(r.coins)} coins` : 'no reward'}`);
   }
 
@@ -524,7 +524,7 @@ export class MainScene extends Phaser.Scene {
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown() || !this.sim.pendingOffline) return;
         const from = this.heapNuggets();
-        const r = collectOffline(this.sim);
+        const r = run(this.sim, { type: 'collectOffline' });
         if (r) console.log(`sweep: +${formatNumber(r.coins)} coins, Drill +${r.metres.toFixed(1)} m (depth ${this.sim.drill.depth.toFixed(1)} m)`);
         if (!this.prefs.reduceMotion) this.sweep = { start: this.time.now, from };
         void this.save();
@@ -627,7 +627,7 @@ export class MainScene extends Phaser.Scene {
         .on('pointerout', () => bg.setStrokeStyle(2, COLOR.rails))
         .on('pointerdown', (p: Phaser.Input.Pointer) => {
           if (!p.leftButtonDown()) return;
-          const id = pickCard(this.sim, i);
+          const id = run(this.sim, { type: 'pickCard', index: i });
           if (!id) return;
           bg.setStrokeStyle(2, COLOR.rails);
           console.log(`card: picked ${id} (Factory Level ${factoryLevel(this.sim)})`);
@@ -687,7 +687,7 @@ export class MainScene extends Phaser.Scene {
       .setInteractive({ useHandCursor: true })
       .on('pointerdown', (p: Phaser.Input.Pointer) => {
         if (!p.leftButtonDown()) return;
-        const placed = restoreBlueprint(this.sim);
+        const placed = run(this.sim, { type: 'restoreBlueprint' });
         if (placed.length === 0) return;
         console.log(`blueprint: rebuilt ${placed.map((e) => `${e.kind} ${e.lane}:${e.slot}`).join(', ')}`);
         void this.save();
@@ -717,7 +717,7 @@ export class MainScene extends Phaser.Scene {
     const cancel = mkBtn(LAYOUT.width / 2 - bw - 10, 'Cancel', BTN, () => { this.smeltOpen = false; });
     const confirm = mkBtn(LAYOUT.width / 2 + 10, 'Break through', COLOR.accent, () => {
       this.smeltOpen = false;
-      if (!breakthrough(this.sim)) return;
+      if (!run(this.sim, { type: 'breakthrough' })) return;
       this.replaceSim(this.sim); // rebuild machine objects for the reset factory
       const s = this.sim;
       console.log(`breakthrough: geode ${s.drill.geode + 1}, ${s.drill.pastDepth} m behind, parts ${s.drill.built.join(', ')}`);
@@ -819,7 +819,7 @@ export class MainScene extends Phaser.Scene {
     box.on('pointerdown', (p: Phaser.Input.Pointer) => {
       obj.dragged = false;
       if (p.rightButtonDown() && machines(this.sim, kind)[index]?.slot !== null) {
-        removeMachine(this.sim, kind, index);
+        run(this.sim, { type: 'remove', kind, index });
         void this.save();
       }
     });
@@ -827,17 +827,18 @@ export class MainScene extends Phaser.Scene {
     box.on('pointerup', (p: Phaser.Input.Pointer) => {
       if (p.button !== 0 || obj.dragged) return;
       const s = this.sim;
-      if (kind === 'smelter' && cycleSmelterTier(s, index)) {
+      if (!run(s, { type: 'cycle', kind, index })) return;
+      if (kind === 'smelter') {
         const t = s.smelters[index].tier;
         console.log(`smelter ${index}: ${s.settings.smelter.batch} ${TIER_NAMES[t]} → 1 ${TIER_NAMES[smelterOutput(t)]}`);
-      } else if (kind === 'arm' && cycleArmFilter(s, index)) {
+      } else if (kind === 'arm') {
         const f = s.arms[index].filter;
         console.log(`transfer arm ${index}: moves ${f === null ? 'anything' : TIER_NAMES[f]}`);
-      } else if (kind === 'assembler' && cycleAssemblerRecipe(s, index)) {
+      } else {
         const r = s.assemblers[index].recipe;
         const [a, b] = recipeInputs(r);
         console.log(`assembler ${index}: ${TIER_NAMES[a]} + ${TIER_NAMES[b]} → ${TIER_NAMES[craftedTier(r)]}`);
-      } else return;
+      }
       void this.save();
     });
     box.on('dragstart', (p: Phaser.Input.Pointer) => {
@@ -845,7 +846,7 @@ export class MainScene extends Phaser.Scene {
       obj.dragged = true;
       const mm = machines(this.sim, kind)[index];
       const origin = mm.slot !== null ? { lane: mm.lane, slot: mm.slot } : null;
-      removeMachine(this.sim, kind, index);
+      run(this.sim, { type: 'remove', kind, index });
       this.dragging = { kind, index, origin };
       box.setDepth(5);
     });
@@ -860,9 +861,9 @@ export class MainScene extends Phaser.Scene {
       const wp = this.toWorld(p.x, p.y);
       const spot = this.spotUnder(wp.x, wp.y);
       const t = LAYOUT.tray;
-      if (spot && canPlace(this.sim, kind, index, spot.lane, spot.slot)) place(this.sim, kind, index, spot.lane, spot.slot);
-      else if (wp.x >= t.x && wp.x <= t.x + t.w && wp.y >= t.y) { void this.save(); return; } // dropped in the tray
-      else if (origin) place(this.sim, kind, index, origin.lane, origin.slot); // invalid drop: snap back
+      const placed = spot !== null && run(this.sim, { type: 'place', kind, index, ...spot });
+      const inTray = wp.x >= t.x && wp.x <= t.x + t.w && wp.y >= t.y;
+      if (!placed && !inTray && origin) run(this.sim, { type: 'place', kind, index, ...origin }); // invalid drop: snap back
       void this.save();
     });
     return obj;
@@ -1210,9 +1211,7 @@ export class MainScene extends Phaser.Scene {
       console.log(`gap: ${formatDuration(gap)} → ${how}`);
       if (how === 'offline') void this.save();
     } else if (!this.paused && !picking && !smelting) advance(s, deltaMs / 1000);
-    if (this.stressFill && this.stressTiers) {
-      for (const l of s.lanes) l.slots.forEach((t, i) => { if (t === null) l.slots[i] = (i % TIER_NAMES.length) as Tier; });
-    } else if (this.stressFill) fillEmpty(s);
+    if (this.stressFill) fillEmpty(s, this.stressTiers);
     const scale = this.visualScale();
     this.visualNow += deltaMs * scale;
     this.sparks.timeScale = scale;
@@ -1244,14 +1243,9 @@ export class MainScene extends Phaser.Scene {
   /** Dev only: every lane bought with 6 miners, belts kept full, then log the 10 s FPS average and item count. */
   private runFpsTest(): void {
     const s = this.sim;
-    s.coins = Number.MAX_SAFE_INTEGER;
-    while (buy(s, 'lanes', 1) > 0);
-    while (buyMiner(s));
-    s.coins = 0;
-    this.stressFill = true;
     // Worst case for the look (M12): every tier on the belt with bloom, and the top mastery outline on all.
-    s.tierCap = s.settings.tierValues.length - 1;
-    s.tierMerges.fill(s.settings.look.masteryThresholds[s.settings.look.masteryThresholds.length - 1]);
+    fpsTestSetup(s);
+    this.stressFill = true;
     this.stressTiers = true;
     const items = () => s.lanes.reduce((n, l) => n + l.slots.filter((x) => x !== null).length, 0);
     const warmMs = 20000;

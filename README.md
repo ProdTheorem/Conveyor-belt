@@ -1,6 +1,22 @@
 # Motherlode Express (working title)
 
-Idle factory game: one conveyor belt, miners, merges, a Vault. See `CLAUDE.md` for the build spec.
+An idle factory game inside a giant geode: belts carry ore, smelters turn 3 gems into 1 of the next tier, and every gem feeds the Great Drill on its way to the Motherlode. See `CLAUDE.md` and `SPEC_DRILL.md` for the build spec.
+
+## Features
+- Parallel conveyor lanes with miners, smelter arms, transfer arms and Assemblers that craft parts
+- The Great Drill: digs through geode layers with delivered gems, upgraded with swappable parts
+- Breakthrough prestige, milestone cards, offline earnings and autosave
+- F1 test panel with live sliders for every tuning number
+
+## Tech stack
+TypeScript, Phaser 3, Electron and Vite, with Vitest for the headless sim tests.
+
+## Architecture
+The game is split in two so the rules can be tested, tuned and reused without a screen:
+- `src/sim/`: the rules as pure TypeScript (belts, lanes, machines, Drill, economy, cards, offline pay, saves). All state lives in one plain-data `SimState`, advanced on a fixed tick by `advance()`. No Phaser and no browser globals: `tests/commands.test.ts` fails if either sneaks in
+- `src/sim/commands.ts`: the only way player input changes the state. A click becomes a plain command object (`{ type: 'buy', id: 'miners', mode: 1 }`) passed to `run()`. Commands can be replayed in a test: the same seed and commands give the same state
+- `src/game/`: Phaser scenes that read `SimState` each frame and draw it, and turn mouse input into commands. Storage (Electron file or localStorage) also lives here
+- Every number lives in `settings.json`
 
 ## Run
 - `npm install`

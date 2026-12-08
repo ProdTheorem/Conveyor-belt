@@ -901,9 +901,11 @@ export function spawnItem(s: SimState, tier: Tier, slot: number, lane = 0): bool
   return true;
 }
 
-/** Test panel stress fill: puts an iron in every empty slot of every lane. */
-export function fillEmpty(s: SimState): void {
-  for (const lane of s.lanes) for (let i = 0; i < lane.slots.length; i++) if (lane.slots[i] === null) lane.slots[i] = 0;
+/** Test panel stress fill: puts an item in every empty slot of every lane: iron, or every tier in turn for the FPS test. */
+export function fillEmpty(s: SimState, everyTier = false): void {
+  for (const lane of s.lanes) {
+    for (let i = 0; i < lane.slots.length; i++) if (lane.slots[i] === null) lane.slots[i] = everyTier ? i % TIER_NAMES.length : 0;
+  }
 }
 
 export function addDebugCoins(s: SimState): void {
